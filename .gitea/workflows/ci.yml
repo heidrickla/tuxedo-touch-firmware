@@ -32,7 +32,7 @@ jobs:
   # tuxweb is the Barracuda replacement; its tests pin the wire format the
   # panel's own consumers depend on.
   tuxweb:
-    runs-on: ubuntu-latest
+    runs-on: rust-1.98
     defaults:
       run:
         working-directory: tuxweb
@@ -43,12 +43,15 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         timeout-minutes: 15
 
-      - name: toolchain (pinned)
-        timeout-minutes: 15
+      # The runner image (heidrickla/forge-runner-image) carries the pinned toolchain and tools, so
+      # nothing is downloaded here; a stale image fails this step instead of running the gates.
+      - name: toolchain (runner image)
+        timeout-minutes: 5
         run: |
-          curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs \
-            | sh -s -- -y --profile minimal --default-toolchain 1.98.1 --component clippy,rustfmt
-          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          rustc --version | grep -F ' 1.98.1 '
+          cargo deny --version | grep -F ' 0.20.2'
+          cargo nextest --version | grep -F ' 0.9.146'
+          rustup target list --installed | grep -qxF arm-unknown-linux-musleabi
 
       # the crate registry and target, kept between runs keyed on the toolchain and Cargo.lock. rust-cache
       # never hits on this runner: its cache version hashes the absolute target path, and the workspace
@@ -61,26 +64,6 @@ jobs:
             ~/.cargo/registry/cache
             tuxweb/target
           key: ${{ runner.os }}-tuxweb-1.98.1-${{ hashFiles('tuxweb/Cargo.lock') }}
-
-      # A release binary checked against its published digest, not a build on every push.
-      - name: cargo-deny (pinned)
-        timeout-minutes: 15
-        run: |
-          v=0.20.2
-          d=cargo-deny-$v-x86_64-unknown-linux-musl
-          curl -sSfL -o "$d.tar.gz" "https://github.com/EmbarkStudios/cargo-deny/releases/download/$v/$d.tar.gz"
-          echo "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f  $d.tar.gz" | sha256sum -c -
-          tar -xzf "$d.tar.gz" --strip-components=1 -C "$HOME/.cargo/bin" "$d/cargo-deny"
-
-      - name: cargo-nextest (pinned)
-        timeout-minutes: 15
-        run: |
-          n=cargo-nextest-0.9.146-x86_64-unknown-linux-musl.tar.gz
-          curl -sSfL -o "$n" "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.146/$n"
-          echo "b64617e8640624e8f9ba99819e37d7971154e97836d7ae4774fed4715501a6aa  $n" | sha256sum -c -
-          mkdir -p "$RUNNER_TEMP/nextest" && tar -xzf "$n" -C "$RUNNER_TEMP/nextest"
-          install -m 755 "$(find "$RUNNER_TEMP/nextest" -type f -name cargo-nextest)" "$HOME/.cargo/bin/"
-          cargo nextest --version
 
       - name: format
         timeout-minutes: 15
@@ -105,7 +88,6 @@ jobs:
         run: |
           apt-get update -qq
           apt-get install -y -qq gcc-arm-linux-gnueabi file
-          rustup target add arm-unknown-linux-musleabi
           cargo build --locked --release --target arm-unknown-linux-musleabi
         env:
           CC_arm_unknown_linux_musleabi: arm-linux-gnueabi-gcc
