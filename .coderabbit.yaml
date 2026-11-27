@@ -1,0 +1,19 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# Merges with the central configuration in heidrickla/coderabbit: entries here come
+# first, and central rules whose path or name is not repeated here still apply.
+inheritance: true
+
+reviews:
+  path_filters:
+    - "!**/*.bin"
+    - "!**/*.img"
+    - "!**/*.raw"
+  path_instructions:
+    - path: "**"
+      instructions: >-
+        This repository documents vendor firmware for public reading. Vendor
+        strings, offsets, hashes and placeholder addresses stay. Flag any detail
+        that identifies the owner or the installation: real IP addresses outside
+        documentation ranges, MAC or serial numbers of a real unit, hostnames,
+        account names, user codes, keys and certificates. Every claim about the
+        firmware should be tagged with how it was established.
