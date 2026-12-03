@@ -1,193 +1,167 @@
-# Honeywell Tuxedo Touch WIFI
+# Honeywell Tuxedo Touch WIFI firmware
 
-Firmware internals, the local API surface, and the reverse-engineering record
-for a Tuxedo Touch WIFI (`TUXW_V5.3.21.0_VA`) sitting on a VISTA-21iP.
+A reproducible patched firmware, a replacement web server (`tuxweb`) and the reverse-engineering record for the Honeywell Tuxedo Touch WIFI (`TUXW_V5.3.21.0_VA`) on a VISTA-21iP.
 
-The work started as "the alarm status in Home Assistant keeps going unknown,
-can we patch the panel to fix it" and ended somewhere better: the status bug
-turned out to be fixable entirely on the client side, and the firmware work
-became a separate, smaller question.
+| Status page | Armed, exit delay running | Disarm code pad |
+|---|---|---|
+| ![tuxweb status page, ready to arm](docs/images/tuxweb-status.png) | ![tuxweb status page, armed stay with the exit countdown](docs/images/tuxweb-armed.png) | ![tuxweb disarm code pad](docs/images/tuxweb-disarm-pad.png) |
 
-## Start here
+tuxweb's own pages, captured on the bench rig against a fake panel.
 
-**The status bug is solved, and not by patching anything.** The panel has a
-push stream the integration was not using. It reports alarm state directly and
-structurally cannot answer `"Not available"`.
+## Quick start
+
+Install and check the checkout:
+
+```bash
+git clone https://github.com/heidrickla/tuxedo-touch-firmware && cd tuxedo-touch-firmware && bash ci/checks.sh
+```
+
+The last line is `all checks passed`.
+
+Run tuxweb's sign-in, status, arm and disarm pages end to end on Linux, with no panel (real kernel message queues, a fake `/tuxedo` and a throwaway account):
+
+```bash
+(cd tuxweb && cargo build --locked)
+unshare -Ur --ipc bash -c 'echo 64 > /proc/sys/fs/mqueue/msg_max && BIN=tuxweb/target/debug/tuxweb bash emu/ui-serve-test.sh'
+```
+
+The last line is `OK ui-serve (plaintext)`. Set `TLS=1` inside the quotes to run it over TLS with a throwaway certificate.
+
+| Symptom | Cause | Fix |
+|---|---|---|
+| `mq_open /Q_ServCmdTrsmtr: Invalid argument` | the queues hold 32 messages and the kernel's `fs.mqueue.msg_max` is 10 | run it in the `unshare` form above, or as root |
+| `ABORT: no tuxweb at /work/...` | `BIN` not set | pass `BIN=tuxweb/target/debug/tuxweb` |
+| `skip author-identifier scan (no ci/pubscan.local ...)` | a fresh clone has no local identifier list | expected; `ci/pubscan.local.example` documents the format |
+
+## Requirements
+
+| For | Needs |
+|---|---|
+| Analysis tools and `ci/checks.sh` | Linux, Python 3.12 or newer, `numpy` (`tuxedo_hdr.py`), git |
+| tuxweb | Rust 1.98.1, `cargo-nextest`, `cargo-deny`, openssl for the bench |
+| tuxweb for the panel | target `arm-unknown-linux-musleabi`, `gcc-arm-linux-gnueabi` (`tuxweb/BUILD.md`) |
+| Emulation rig | `qemu-user` and an extracted root filesystem (`emu/README.md`, `ssh/BUILD.md`) |
+| Live work | a Tuxedo Touch WIFI on `TUXW_V5.3.21.0_VA` with root SSH, and someone at the touchscreen for a flash |
+
+## The push stream
+
+The panel has a push stream that reports alarm state directly and never answers `"Not available"`:
 
 ```
 GET /SimpleDebugger.interface/G.
 ```
 
-The slash before `G.` is the whole trick. Verified live through arm and disarm.
-
-**On stock firmware that endpoint needs no credential at all** — no cookie, no
-login — on ports 80, 443, 6280 and 9443. It carries live armed/disarmed state,
-the exit-delay countdown ticking down, and a scan of other devices on the LAN.
-Anyone deciding whether a house is empty would find it the single most useful
-signal on the network. Measured, not inferred; `tls/THREAT-MODEL.md` §3 has the
-numbers.
-
-**Patch P13 closes it**, and shipped here as v13: the path then requires a
-logged-in session and answers `401` without one, on all four listeners, while an
-authenticated client still receives every frame.
-
-## Scope and status
-
-| | |
-|---|---|
-| Device | Honeywell Tuxedo Touch WIFI, firmware `TUXW_V5.3.21.0_VA` |
-| Panel behind it | Honeywell VISTA-21iP |
-| Owner | Lewis |
-| Consumer of this work | [`ha-tuxedo-touch`](https://github.com/heidrickla/ha-tuxedo-touch), the Home Assistant integration |
-| Licence | GPL-3.0 |
-
-Most documents here are **static analysis**. Where something was measured
-against the live panel, the document says so and gives the numbers. Where a
-conclusion was later retracted, the retraction is left in place rather than
-edited out.
-
-The prose documents live in `docs/`; the tools, the patch table and the build
-scripts stay at the root beside the things they operate on.
-
-**`docs/TRAPS.md` is the one to read first** — it is short, and every entry in
-it is something that produced a confident wrong answer here. Two rules from it
-are worth naming up front, because both were learned by breaking something:
-anything that has to work at boot on the panel is executed under `qemu-user` in
-a chroot of the extracted rootfs with `/dev` exactly as shipped, and a claim is
-marked `[CONFIRMED]` only after every branch into and out of the mechanism has
-been traced, not after reading the instructions at the site.
-
-Run the regression checks before pushing, or install them as a hook once:
-
-    ci/checks.sh
-    ci/install-hooks.sh
+The path needs the slash before `G.`. On stock firmware it needs no credential on ports 80, 443, 6280 and 9443, and carries the armed state, the exit-delay countdown and a scan of other LAN devices (`tls/THREAT-MODEL.md` section 3). Patch P13 requires a signed-in session there and answers `401` without one on all four listeners; an authenticated client still receives every frame.
 
 ## Building and flashing
 
-The firmware is rebuilt from the stock image plus a recorded patch set, and the
-whole thing is reproducible:
+The firmware is rebuilt from the stock image plus a recorded patch set.
 
 | File | Does |
 |---|---|
-| `patches.tsv` | The authoritative patch set. Applying all 13 rows to the genuine stock binaries reproduces the shipped build byte for byte — executed, not asserted |
+| `patches.tsv` | The authoritative patch set: 285 sites in patches P1 to P16. Applied to the stock binaries it reproduces the shipped build byte for byte |
 | `apply-patches.py` | Applies or checks the table against a staged root filesystem |
-| `build-image.sh` | Stock payload + `patches.tsv` -> a flashable `app2.hdr`, with a round-trip check that distinguishes a broken toolchain from a broken patch |
+| `build-image.sh` | Stock payload plus `patches.tsv` to a flashable `app2.hdr`, with a round-trip check that tells a broken toolchain from a broken patch |
 | `push-image.sh` | Puts an image on the panel's SD card over the network, md5-verified on the panel |
 | `verify-panel.sh` | Checks the running panel against `patches.tsv`, plus listeners, services, NAND and hosts |
-| `commands.tsv` | The IPC command dictionary: 84 codes with the vendor's own handler names, regenerated by `dispatch_tree.py` |
+| `commands.tsv` | The IPC command dictionary with the vendor's handler names, regenerated by `dispatch_tree.py` |
 | `emu/` | Runs the panel's ARM binaries under `qemu-user`, so a request-path patch is proven before it is flashed |
 
-`emu/` is why v13 went in without surprises: the patch was exercised against the
-real binary, with the panel's own configuration, before anything was written to
-the device.
+Release history and per-release verification: `docs/RELEASES.md`.
 
-## The replacement web server
+## tuxweb
 
-`tuxweb/` is a static ARM binary that will eventually replace the vendor's
-`Barracuda`. What works today:
+`tuxweb/` is a static ARM binary that replaces the vendor web server `Barracuda` on the panel. It reads the panel's IPC queues directly.
 
-- the legacy push stream re-served **byte for byte**, including the vendor's
-  RFC 2046 violation of closing every multipart part
-- one upstream subscription fanned out to many clients, which matters because
-  every registration makes the panel flush its reply queue
-- a token gate, so the relay does not undo P13
-- modern TLS with an owner-run CA (`tls/`), against a panel whose shipped
-  certificate is expired and whose private key is compiled into the binary
-
-`docs/WEBSERVER-REPLACEMENT.md` is the plan and the running record.
-
-## The documents
-
-| File | What it answers |
+| Feature | Detail |
 |---|---|
-| `docs/TUXEDO-README.md` | The original start-here, kept for its "things I got wrong" record |
-| `docs/TUXEDO-FINDINGS.md` | Why the status went unknown, measured and then confirmed in the binaries |
-| `docs/TUXEDO-HA-ENRICHMENT.md` | What data is really reachable from the panel, with live test results |
-| `docs/TUXEDO-FIRMWARE.md` | Firmware internals: image format, flasher, kernel, OTA, the safe-write rule |
-| `docs/TUXEDO-BUILD.md` | Taking the stock image apart, changing the root filesystem, and proving the rebuild is correct |
-| `docs/TUXEDO-VERIFIED.md` | Ten high-severity findings put to skeptics told to refute them |
-| `docs/TUXEDO-AUDIT-BUGS.md` | 40 findings from the subsystem audit |
-| `docs/TUXEDO-LOCKOUT-PATCH.md` | Byte-level patch for the 3-strike web lockout, with review and recovery |
-| `docs/TUXEDO-FIX-STATUS.md` | Which bugs are actually fixed and where: mostly client-side, one in firmware |
-| `docs/TUXEDO-VIRTUAL-CONSOLE-BUGS.md` | Why the virtual console is unreliable |
-| `docs/TUXEDO-ZONE-PROGRAMMING.md` | Zone types and the descriptor vocabulary |
-| `docs/TUXEDO-NTP-PROPOSAL.md` | Setting the clock from NTP: the vendor already built it and left it switched off |
+| Browser pages | Sign-in against the panel's own web accounts; status page with arm state, the keypad display, zones and live updates; Arm stay, Arm away and Arm instant without a code; disarm with a code pad. Compiled into the binary from `tuxweb/ui/`, dark |
+| Page security | HttpOnly, Secure, SameSite=Strict session cookie; CSRF token and same-origin check on commands; a content security policy on pages, assets and 404s; a wait after three wrong passwords |
+| API | The vendor's `/system_http_api/API_REV01` paths and response shapes (`GetSecurityStatus`, `ArmWithCode`, `DisarmWithCode`), plus `GetCapabilities` and `InstallCertificate` |
+| API auth | Admin-issued bearer tokens: `tuxweb --issue-token <label>`, `--revoke-token`, `--list-tokens`; the store is re-read on each check |
+| Push stream | The legacy stream re-served byte for byte, one upstream subscription fanned out to many clients, behind the token gate |
+| TLS | rustls with an owner-run CA (`tls/`) |
+| Accounts | `tuxweb --accounts <tuxedo-binary> [store]` lists the panel's web account slots |
 
-## The tools
-
-| File | Does |
-|---|---|
-| `tuxedo_push.py` | Reads the push stream and decodes status frames |
-| `tuxedo_api_console.py` | Working API console: REST, commands and the stream together |
-| `tuxedo_console.py` | Virtual-console client |
-| `tuxedo_status_probe.py` | Diagnoses why status goes stale, with a control |
-| `tuxedo_wake_experiment.py` | Repeated quiet/active cycles, for replication |
-| `fw_extract.py` | Carves filesystems out of header-wrapped firmware |
-| `tuxedo_jffs2.py`, `tuxedo_jffs2_extract.py` | JFFS2 handling for the root filesystem |
-| `tuxedo_hdr.py` | Reads, verifies and rebuilds the vendor firmware header, including the checksum the flasher enforces |
-| `ssh/tuxedo_remote.py` | Changes the panel's root filesystem over SSH, so a change stops needing an SD card |
-| `tuxedo_ota_server.py` | Serves firmware to the panel's own update client (untested) |
-
-Credentials are never hardcoded. Every tool takes `--password`, or reads
-`TUXEDO_PASSWORD`, or prompts. Note that on this panel **the web password is
-also the panel user code**, so a tool that can log in can arm and disarm.
-
-### Data
-
-`tuxedo_zone_tables.json` (zone types and descriptor words, machine-readable),
-`tuxedo_audit_bugs.json` and `tuxedo_refutations.json`. Two measurement runs
-backed the decay and probe findings; their raw output is not kept in the repo.
+Design and stage record: `docs/WEBSERVER-REPLACEMENT.md`. Build and gates: `tuxweb/BUILD.md`.
 
 ## The web login lockout
 
-This governs how any client should behave:
+| Firmware | Behaviour | Recovery |
+|---|---|---|
+| Stock | every web account is disabled after three failed logins, with no timeout | at the touchscreen only: account setup, Enable All, Apply |
+| Patched | five attempts, then a 300-second lock held in memory; the same patch fixes a 56-byte heap overflow | wait, or reboot |
 
-- **Stock firmware disables every web account after three failed logins.** No
-  timeout, no self-clear. Recovery is only at the touchscreen (account setup,
-  Enable All, Apply).
-- **Patched firmware** allows five attempts and arms a 300-second
-  self-clearing lock on the sixth. The state is in memory, so a reboot clears
-  it. The same patch fixes a 56-byte heap overflow.
-
-There is **no version, model or firmware endpoint on the panel**, so a client
-cannot detect which of the two it is talking to and must be safe on the
-stricter one. In practice that means never retrying a rejected credential
-automatically. `docs/TUXEDO-LOCKOUT-PATCH.md` has the byte-level detail and the
-recovery procedure.
-
-**A client can, however, tell the two situations apart after the fact.** Every
-login outcome is HTTP 200, because the server forwards internally rather than
-redirecting, so the status code distinguishes nothing. The body does:
+No endpoint reports the version, model or firmware, so a client must assume the stock rule and never retry a rejected credential automatically. Every login outcome is HTTP 200; the body tells them apart:
 
 | Body contains | Meaning | Recovery |
 |---|---|---|
-| `reactivate an account` | stock 3-strike lockout has disabled every account | touchscreen only |
+| `reactivate an account` | the stock lockout has disabled every account | touchscreen only |
 | `create an user account`, without `reactivate` | no web accounts configured | create one |
-| neither | ordinary authentication failure | on a patched panel this also covers the 300-second lock |
+| neither | ordinary authentication failure, or the patched 300-second lock | wait |
 
-The rule is correct on both builds without detecting which is running, because
-the patched lock lives in memory and never writes the account file. The login
-page itself is served normally in every case, so a locked-out panel looks
-reachable rather than down. Traced in the appendix to `docs/TUXEDO-AUDIT-BUGS.md`.
+Byte-level detail and recovery: `docs/TUXEDO-LOCKOUT-PATCH.md`.
 
-An oddity found while tracing it: the panel contains a message that names the
-cause exactly, "deactivated due to maximum number of failed logins attempted",
-and it is **unreachable code**. Users get a vaguer variant instead, which is
-part of why this state is hard to diagnose from a browser.
+## Tools
 
-## Relationship to the Home Assistant integration
+| File | Does |
+|---|---|
+| `tuxedo_push.py` | Reads the push stream and decodes status frames (read-only) |
+| `tuxedo_api_console.py` | API console: REST, commands and the stream together |
+| `tuxedo_console.py` | Virtual-console client |
+| `tuxedo_status_probe.py` | Diagnoses why status goes stale, with a control |
+| `tuxedo_wake_experiment.py` | Repeated quiet and active cycles, for replication |
+| `fw_extract.py` | Carves filesystems out of header-wrapped firmware |
+| `tuxedo_jffs2.py`, `tuxedo_jffs2_extract.py` | JFFS2 handling for the root filesystem |
+| `tuxedo_hdr.py` | Reads, verifies and rebuilds the vendor firmware header, including the checksum the flasher enforces |
+| `ssh/tuxedo_remote.py` | Changes the panel's root filesystem over SSH |
+| `tuxedo_ota_server.py` | Serves firmware to the panel's own update client |
+| `tls/tuxedo-ca.py` | The owner-run CA for tuxweb's certificate |
+| `leakfix/` | Heap and leak probes, the fix builder and the leak patch rows |
 
-`ha-tuxedo-touch` is the consumer, not part of this repo. Its own
-`docs/tuxedo_touch_api_notes.md` is the integration-side API reference and is
-maintained there deliberately, so it stays in step with the code that depends
-on it. This repo is the firmware and protocol record underneath it.
+No tool stores a credential: each takes `--password`, reads `TUXEDO_PASSWORD` or prompts. On this panel the web password is also the panel user code.
 
-## Handling
+Data: `tuxedo_zone_tables.json` (zone types and descriptor words), `tuxedo_audit_bugs.json`, `tuxedo_refutations.json`.
+
+## Documents
+
+| File | Answers |
+|---|---|
+| `docs/TRAPS.md` | Mechanisms that produced wrong answers here; read first |
+| `docs/TUXEDO-README.md` | The original start-here, with its record of retracted conclusions |
+| `docs/TUXEDO-FINDINGS.md` | Why the status went unknown, measured and confirmed in the binaries |
+| `docs/TUXEDO-HA-ENRICHMENT.md` | What data is reachable from the panel, with live results |
+| `docs/TUXEDO-FIRMWARE.md` | Image format, flasher, kernel, OTA, the safe-write rule |
+| `docs/TUXEDO-BUILD.md` | Taking the stock image apart, changing the root filesystem, proving the rebuild |
+| `docs/RELEASES.md` | Each release: what shipped, how it was verified, how to rebuild it |
+| `docs/WEBSERVER-REPLACEMENT.md` | tuxweb design and stages |
+| `docs/PUSH-STREAM-AUTH.md` | P13 design and the live-panel procedure: deploy, rollback, restart budget |
+| `docs/TUXEDO-VERIFIED.md` | Ten high-severity findings put to reviewers told to refute them |
+| `docs/TUXEDO-AUDIT-BUGS.md` | 40 findings from the subsystem audit |
+| `docs/TUXEDO-LOCKOUT-PATCH.md` | The 3-strike lockout patch, with review and recovery |
+| `docs/TUXEDO-FIX-STATUS.md` | Where each bug is fixed: client side or firmware |
+| `docs/TUXEDO-VIRTUAL-CONSOLE-BUGS.md` | The virtual console's behaviour |
+| `docs/TUXEDO-ZONE-PROGRAMMING.md` | Zone types and the descriptor vocabulary |
+| `docs/TUXEDO-NTP-PROPOSAL.md` | Setting the clock from NTP with the vendor's own switched-off code |
+| `docs/CONFIG-EXPOSURE.md` | The `/Config/` binding and the patch that removes it |
+| `docs/SERVICES-6800-9443.md` | The supervis and Barracuda listeners on 6800 and 9443 |
+| `docs/PANEL-OUTBOUND.md` | Outbound connections the panel makes |
+| `docs/NEUTERED-TOOLS.md` | What the vendor disabled but left in the image |
+| `docs/MODERN-USERLAND.md` | Running modern libraries on the panel |
+| `docs/KERNEL-VERDICT.md` | Kernel and boot-chain replacement assessment |
+| `docs/ALLOCATOR-REWORK.md` | Scope-based freeing in the allocator: assessed and rejected |
+| `docs/RECOVERY-BACKUP.md` | Backup and recovery baseline |
+| `docs/DECOMPILER.md` | Headless Ghidra setup and scripts |
+| `docs/LIVE-RESULTS.md` | Every test run against the panel, with its outcome and date |
+| `tls/THREAT-MODEL.md` | Threat model for the push stream and TLS |
+
+## Related
 
 | | |
 |---|---|
-| Published | public on GitHub, mirrored from the personal forge |
-| Addresses in examples | RFC 5737 documentation addresses; the panel is `203.0.113.5` |
-| MAC in examples | `00:d0:2d:00:00:01`: the Resideo OUI, which DHCP discovery matches, with zeroed device bytes |
-| Credentials | none stored; the tools take `--password`, read `TUXEDO_PASSWORD`, or prompt |
+| Home Assistant integration | [`ha-tuxedo-touch`](https://github.com/heidrickla/ha-tuxedo-touch); its `docs/tuxedo_touch_api_notes.md` is the integration-side API reference |
+| Contributing | [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) |
+| Regression checks | [ci/README.md](ci/README.md) |
+| License | [GPL-3.0](LICENSE) |
+| Example addresses | RFC 5737: the panel is `203.0.113.5`; example MAC `00:d0:2d:00:00:01` (Resideo OUI, zeroed device bytes) |
 | Vendor | Resideo no longer develops this product |
