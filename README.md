@@ -160,7 +160,7 @@ Data: `tuxedo_zone_tables.json` (zone types and descriptor words), `tuxedo_audit
 | | |
 |---|---|
 | Home Assistant integration | [`ha-tuxedo-touch`](https://github.com/heidrickla/ha-tuxedo-touch); its `docs/tuxedo_touch_api_notes.md` is the integration-side API reference |
-| Contributing | [docs/CONTRIBUTING.md](docs/CONTRIBUTING.md) |
+| Development | [docs/development.md](docs/development.md) |
 | Regression checks | [ci/README.md](ci/README.md) |
 | License | [GPL-3.0](LICENSE) |
 | Example addresses | RFC 5737: the panel is `203.0.113.5`; example MAC `00:d0:2d:00:00:01` (Resideo OUI, zeroed device bytes) |

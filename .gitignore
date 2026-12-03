@@ -19,9 +19,9 @@ tuxweb/target/
 ci/pubscan.local
 
 # Agent files stay out of the published repo (Lewis, 2026-09-07). Their
-# engineering rules live in docs/CONTRIBUTING.md and docs/TRAPS.md.
-/CLAUDE.md
-/CONTRIBUTING.md
+# engineering rules live in docs/development.md and docs/TRAPS.md.
+CLAUDE.md
+[Cc][Oo][Nn][Tt][Rr][Ii][Bb][Uu][Tt][Ii][Nn][Gg].md
 AGENTS.md
 .cursorrules
 settings.local.json
