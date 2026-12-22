@@ -82,18 +82,18 @@ jobs:
         run: cargo build --locked --release
 
       # Cross-compilation is what actually ships, and it has its own failure
-      # mode: ring needs a C cross-compiler, and cc-rs looks for one that does
-      # not exist on Ubuntu. Building it here means BUILD.md's recipe is tested
-      # rather than remembered.
+      # mode: ring and aws-lc need a C compiler with musl headers, which Ubuntu
+      # has not got for ARM; .cargo/config.toml points cc-rs at zig. Building it
+      # here means BUILD.md's recipe is tested rather than remembered.
       - name: cross-build for the panel
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq gcc-arm-linux-gnueabi
+          z=zig-x86_64-linux-0.16.0
+          curl -sSfL -o "$RUNNER_TEMP/$z.tar.xz" "https://ziglang.org/download/0.16.0/$z.tar.xz"
+          echo "70e49664a74374b48b51e6f3fdfbf437f6395d42509050588bd49abe52ba3d00  $RUNNER_TEMP/$z.tar.xz" | sha256sum -c -
+          tar -xJf "$RUNNER_TEMP/$z.tar.xz" -C "$RUNNER_TEMP"
+          export PATH="$RUNNER_TEMP/$z:$PATH"
           rustup target add arm-unknown-linux-musleabi
           cargo build --locked --release --target arm-unknown-linux-musleabi
-        env:
-          CC_arm_unknown_linux_musleabi: arm-linux-gnueabi-gcc
-          AR_arm_unknown_linux_musleabi: arm-linux-gnueabi-ar
 
       - name: the shipped binary is a static ARM executable
         run: |

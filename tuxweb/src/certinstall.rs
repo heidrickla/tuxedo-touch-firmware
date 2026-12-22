@@ -153,7 +153,7 @@ pub fn validate(body: &[u8], now: i64) -> Result<Validated, Reason> {
 
     let key = PrivateKeyDer::from_pem_slice(req.key.as_bytes()).map_err(|_| Reason::BadKey)?;
     let signer =
-        rustls::crypto::ring::sign::any_supported_type(&key).map_err(|_| Reason::BadKey)?;
+        rustls::crypto::aws_lc_rs::sign::any_supported_type(&key).map_err(|_| Reason::BadKey)?;
     // The explicit match: the public half of the private key must be the
     // leaf's SubjectPublicKeyInfo, byte for byte.
     let key_spki = signer.public_key().ok_or(Reason::BadKey)?;
@@ -929,9 +929,19 @@ mod tests {
     type Client = rustls::StreamOwned<rustls::ClientConnection, std::net::TcpStream>;
 
     fn connect(addr: std::net::SocketAddr, ca_der: &[u8]) -> Client {
+        connect_with(addr, ca_der, rustls::crypto::aws_lc_rs::default_provider())
+    }
+
+    fn connect_with(
+        addr: std::net::SocketAddr,
+        ca_der: &[u8],
+        provider: rustls::crypto::CryptoProvider,
+    ) -> Client {
         let mut roots = rustls::RootCertStore::empty();
         roots.add(CertificateDer::from(ca_der.to_vec())).unwrap();
-        let cfg = rustls::ClientConfig::builder()
+        let cfg = rustls::ClientConfig::builder_with_provider(Arc::new(provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
             .with_root_certificates(roots)
             .with_no_client_auth();
         let name = rustls::pki_types::ServerName::try_from("panel.test").unwrap();
@@ -950,15 +960,11 @@ mod tests {
         Ok(got)
     }
 
-    #[test]
-    fn a_new_connection_sees_the_new_pair_while_an_open_one_carries_on() {
-        let b = Bench::new("swap");
-        let live = Arc::new(b.live_clone());
+    /// The same accept shape serve.rs uses: the config read once per
+    /// connection, then an echo standing in for a long-lived subscriber.
+    fn echo_server(server: Arc<LiveTls>) -> std::net::SocketAddr {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
-        let server = Arc::clone(&live);
-        // The same accept shape serve.rs uses: the config read once per
-        // connection, then an echo standing in for a long-lived subscriber.
         std::thread::spawn(move || {
             crate::conn::serve(listener, 4, "certinstall test", move |raw, _| {
                 let cfg = server.current();
@@ -973,6 +979,39 @@ mod tests {
                 }
             })
         });
+        addr
+    }
+
+    #[test]
+    fn the_hybrid_group_is_taken_and_older_clients_still_connect() {
+        use rustls::NamedGroup::{secp256r1, X25519, X25519MLKEM768};
+        let b = Bench::new("groups");
+        let own = b.live.current().crypto_provider().kx_groups[0].name();
+        assert_eq!(own, X25519MLKEM768);
+        let addr = echo_server(Arc::new(b.live_clone()));
+        for (offered, expected) in [
+            (&[X25519MLKEM768, X25519, secp256r1][..], X25519MLKEM768),
+            (&[X25519, secp256r1][..], X25519),
+            (&[secp256r1][..], secp256r1),
+        ] {
+            let mut provider = rustls::crypto::aws_lc_rs::default_provider();
+            let known = std::mem::take(&mut provider.kx_groups);
+            provider.kx_groups = offered
+                .iter()
+                .map(|g| *known.iter().find(|k| k.name() == *g).unwrap())
+                .collect();
+            let mut client = connect_with(addr, &b.a.ca_der, provider);
+            assert_eq!(echo(&mut client, b"hello").unwrap(), b"hello");
+            let group = client.conn.negotiated_key_exchange_group().unwrap();
+            assert_eq!(group.name(), expected, "client offered {offered:?}");
+        }
+    }
+
+    #[test]
+    fn a_new_connection_sees_the_new_pair_while_an_open_one_carries_on() {
+        let b = Bench::new("swap");
+        let live = Arc::new(b.live_clone());
+        let addr = echo_server(Arc::clone(&live));
 
         let mut open = connect(addr, &b.a.ca_der);
         assert_eq!(echo(&mut open, b"before").unwrap(), b"before");

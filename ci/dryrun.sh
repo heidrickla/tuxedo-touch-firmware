@@ -17,8 +17,6 @@ cd "$D" || exit 1
 
 export RUSTUP_HOME=/build/rt/rustup CARGO_HOME=/build/rt/cargo
 export PATH=/build/rt/cargo/bin:$PATH
-export CC_arm_unknown_linux_musleabi=arm-linux-gnueabi-gcc
-export AR_arm_unknown_linux_musleabi=arm-linux-gnueabi-ar
 
 fail=0
 step() { echo; echo "=== $* ==="; }

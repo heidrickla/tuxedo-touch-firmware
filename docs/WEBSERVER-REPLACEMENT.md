@@ -745,10 +745,21 @@ Stopped and removed after the test; nothing was left listening on the panel.
 
 ### 2.2 TLS
 
-`rustls` 0.23 + `ring`. TLS 1.3 preferred, TLS 1.2 floor, ECDHE only, no static
+`rustls` 0.23 + `aws-lc-rs`. TLS 1.3 preferred, TLS 1.2 floor, ECDHE only, no static
 RSA, no plain DH. AES-GCM and ChaCha20-Poly1305. Session resumption **on** —
 measured 105 ms full versus 26 ms resumed on this CPU, a 4x saving, replicated
 3x. **MEASURED**
+
+**Post-quantum key exchange, 2026-12-21.** The TLS provider is now `aws-lc-rs`, because `ring` has no ML-KEM; `ring` stays for digests, HMAC and random bytes. The server takes the first group the client lists that it knows: X25519MLKEM768 from current browsers, X25519, P-256 or P-384 from older ones, and TLS 1.2 still works. Measured against the `ring` build under `qemu-arm -cpu arm1136`, not on the panel:
+
+| | ring | aws-lc-rs |
+|---|---|---|
+| binary | 1,182,684 bytes | 1,576,312 bytes |
+| peak RSS, emulator included | 12.1 MB | 13.6 MB |
+| server CPU for a full handshake, X25519 | 15.5 ms | 33.3 ms |
+| the same, X25519MLKEM768 | refused | 33.0 ms |
+
+The hybrid itself costs nothing measurable; aws-lc's portable 32-bit code is about twice as slow as ring's ARM assembly. No `SIGILL`, and it seeds from `/dev/urandom` when `getrandom` answers `ENOSYS`, as 2.6.31 does. **Run it from `/tmp` on the panel, as the first probe was, before it goes into an image.** Its timing-jitter seed is compiled out (`tuxweb/.cargo/config.toml`): it took 1.6 s at the first handshake under emulation and aborts if the clock is too coarse. The C compiler is zig, see `tuxweb/BUILD.md`; the `gnueabi` recipe in 2.1b no longer links.
 
 ECDSA P-256 server key. The measurement is `rsa 2048 sign 0.189375 s` versus
 `ecdsa nistp256 sign 0.0043 s` on the panel's own OpenSSL 1.0.1h — a 44x ratio.
@@ -810,7 +821,7 @@ Startup contract:
                                |
               +----------------+----------------+
               |                                 |
-        :80  301 only                     :443  TLS 1.3 (rustls+ring)
+        :80  301 only                     :443  TLS 1.3 (rustls)
               |                                 |
               +----------------+----------------+
                                |
@@ -818,7 +829,7 @@ Startup contract:
    |  tuxweb   Rust, static musl, installed as                 |
    |           /opt/webserver/Barracuda   comm="Barracuda"     |
    |                                                           |
-   |   tls     rustls 0.23 / ring 0.17, ECDSA P-256, resume on |
+   |   tls     rustls 0.23 / aws-lc-rs, ECDSA P-256, resume on |
    |   auth    sessions + per-client push tokens (own store)   |
    |   http    new JSON API  +  legacy push shim (see 2.5)     |
    |   state   panel model, rebuilt from reply msgTypes        |

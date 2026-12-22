@@ -52,6 +52,7 @@ jobs:
           cargo deny --version | grep -F ' 0.20.2'
           cargo nextest --version | grep -F ' 0.9.146'
           rustup target list --installed | grep -qxF arm-unknown-linux-musleabi
+          zig version | grep -qxF 0.16.0
 
       # the crate registry and target, kept between runs keyed on the toolchain and Cargo.lock. rust-cache
       # never hits on this runner: its cache version hashes the absolute target path, and the workspace
@@ -81,17 +82,14 @@ jobs:
         timeout-minutes: 15
         run: cargo deny check
 
-      # Cross-compilation is what ships: ring needs a C cross-compiler, and cc-rs
-      # looks for one that does not exist on Ubuntu.
+      # Cross-compilation is what ships. ring and aws-lc need a C compiler with musl
+      # headers; tuxweb/.cargo/config.toml points cc-rs at the runner image's zig.
       - name: cross-build for the panel
         timeout-minutes: 15
         run: |
           apt-get update -qq
-          apt-get install -y -qq gcc-arm-linux-gnueabi file
+          apt-get install -y -qq file
           cargo build --locked --release --target arm-unknown-linux-musleabi
-        env:
-          CC_arm_unknown_linux_musleabi: arm-linux-gnueabi-gcc
-          AR_arm_unknown_linux_musleabi: arm-linux-gnueabi-ar
 
       - name: the shipped binary is a static ARM executable
         timeout-minutes: 15

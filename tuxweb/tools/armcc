@@ -1,0 +1,12 @@
+#!/bin/sh
+# The C compiler for the panel's ring and aws-lc: zig's clang with musl headers. Ubuntu's
+# arm-linux-gnueabi-gcc compiles against glibc, whose 64-bit time and file names musl lacks.
+# cc-rs passes a --target and -march that zig does not take; the CPU is named here instead.
+for arg; do
+  shift
+  case $arg in
+    --target=* | -march=* | -mfloat-abi=*) ;;
+    *) set -- "$@" "$arg" ;;
+  esac
+done
+exec zig cc -target arm-linux-musleabi -mcpu=arm1136j_s+strict_align -fno-sanitize=undefined "$@"

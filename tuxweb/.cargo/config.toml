@@ -1,3 +1,10 @@
 [target.arm-unknown-linux-musleabi]
 linker = "rust-lld"
 rustflags = ["-C","link-self-contained=yes","-C","target-feature=+crt-static"]
+
+[env]
+CC_arm_unknown_linux_musleabi = { value = "tools/armcc", relative = true }
+AR_arm_unknown_linux_musleabi = { value = "tools/armar", relative = true }
+# aws-lc's own timing-jitter seed takes over a second at start and aborts where the clock is too
+# coarse; without it aws-lc seeds from the kernel, as ring does.
+AWS_LC_SYS_NO_JITTER_ENTROPY_arm_unknown_linux_musleabi = "1"

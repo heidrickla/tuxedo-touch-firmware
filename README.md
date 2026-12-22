@@ -39,7 +39,7 @@ The last line is `OK ui-serve (plaintext)`. Set `TLS=1` inside the quotes to run
 |---|---|
 | Analysis tools and `ci/checks.sh` | Linux, Python 3.12 or newer, `numpy` (`tuxedo_hdr.py`), git |
 | tuxweb | Rust 1.98.1, `cargo-nextest`, `cargo-deny`, openssl for the bench |
-| tuxweb for the panel | target `arm-unknown-linux-musleabi`, `gcc-arm-linux-gnueabi` (`tuxweb/BUILD.md`) |
+| tuxweb for the panel | target `arm-unknown-linux-musleabi`, zig 0.16 as the C compiler (`tuxweb/BUILD.md`) |
 | Emulation rig | `qemu-user` and an extracted root filesystem (`emu/README.md`, `ssh/BUILD.md`) |
 | Live work | a Tuxedo Touch WIFI on `TUXW_V5.3.21.0_VA` with root SSH, and someone at the touchscreen for a flash |
 

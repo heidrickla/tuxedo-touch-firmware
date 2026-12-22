@@ -6,12 +6,13 @@ publish = false
 
 [dependencies]
 # PEM parsing is pki-types' own, through rustls; rustls-pemfile is unmaintained (RUSTSEC-2025-0134).
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
-# already in the tree via rustls; named directly so login.rs can use HMAC-SHA512
+# aws-lc-rs, not ring, for TLS: ring has no post-quantum key exchange.
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12", "logging"] }
+# digests, HMAC-SHA512 (login.rs) and random bytes
 ring = "0.17"
 # The vendor account store (accounts.rs, WEBSERVER-REPLACEMENT.md 1.6 decision
-# (a)). All pure Rust, so the ARM cross-build needs no extra C toolchain the
-# way ring does.
+# (a)). All pure Rust, so the ARM cross-build needs no C compiler for it, unlike
+# ring and aws-lc.
 aes = "0.8"
 md-5 = "0.10"
 serde = { version = "1", features = ["derive"] }
