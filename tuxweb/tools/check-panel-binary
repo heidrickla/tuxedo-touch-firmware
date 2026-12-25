@@ -1,0 +1,9 @@
+#!/bin/sh
+# The binary that ships is a static ARM executable: the panel has glibc 2.5 and will not load a dynamic one.
+set -eu
+f=$1
+readelf -hW "$f" | grep -E 'Type:|Machine:'
+readelf -hW "$f" | grep -qE 'Machine: +ARM$' || { echo "not an ARM binary"; exit 1; }
+readelf -hW "$f" | grep -qE 'Type: +EXEC ' || { echo "not a plain executable"; exit 1; }
+segments=$(readelf -lW "$f")
+case $segments in *INTERP* | *DYNAMIC*) echo "not static"; exit 1 ;; esac

@@ -25,7 +25,7 @@ Run on Linux before a push; CI (`tuxweb` job) runs the same.
 | lint | `cargo clippy --locked --all-targets -- -D warnings` |
 | test | `cargo test --locked --all-targets` |
 | dependencies | `cargo deny check` (`deny.toml`) |
-| cross-build | the build above; the binary must be static ARM |
+| cross-build | the build above, then `tools/check-panel-binary <binary>`: static ARM |
 
 Code that is tested but not yet called from `main` carries
 `#[cfg_attr(not(test), expect(dead_code, ...))]`; the expectation fails the lint once

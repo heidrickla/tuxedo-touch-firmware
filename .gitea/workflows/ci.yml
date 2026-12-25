@@ -39,6 +39,12 @@ jobs:
     env:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
+      # Without debug information lint and tests share one build of aws-lc's and ring's C code.
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      # tools/ under a path that stays the same: the C builds run again when the compiler's path changes,
+      # and the workspace path changes every run.
+      CC_arm_unknown_linux_musleabi: /opt/tuxweb-tools/armcc
+      AR_arm_unknown_linux_musleabi: /opt/tuxweb-tools/armar
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         timeout-minutes: 15
@@ -53,8 +59,9 @@ jobs:
           cargo nextest --version | grep -F ' 0.9.146'
           rustup target list --installed | grep -qxF arm-unknown-linux-musleabi
           zig version | grep -qxF 0.16.0
+          ln -s "$PWD/tools" /opt/tuxweb-tools
 
-      # the crate registry and target, kept between runs keyed on the toolchain and Cargo.lock. rust-cache
+      # the crate registry and target, kept between runs keyed on the toolchain, Cargo.lock and this file. rust-cache
       # never hits on this runner: its cache version hashes the absolute target path, and the workspace
       # path changes every run.
       - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -64,38 +71,29 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             tuxweb/target
-          key: ${{ runner.os }}-tuxweb-1.98.1-${{ hashFiles('tuxweb/Cargo.lock') }}
+          key: ${{ runner.os }}-tuxweb-1.98.1-${{ hashFiles('tuxweb/Cargo.lock', '.gitea/workflows/ci.yml') }}
 
       - name: format
         timeout-minutes: 15
         run: cargo fmt --check
 
-      - name: lint
+      # Cross-compilation is what ships. ring and aws-lc need a C compiler with musl headers;
+      # tuxweb/.cargo/config.toml points cc-rs at the runner image's zig. Link-time optimisation keeps one core
+      # busy, so the build runs beside lint and tests, in a target directory of its own.
+      - name: lint, test and cross-build for the panel
         timeout-minutes: 15
-        run: cargo clippy --locked --all-targets -- -D warnings
-
-      - name: test
-        timeout-minutes: 15
-        run: cargo nextest run --locked --all-targets
+        run: |
+          cargo build --locked --release --target arm-unknown-linux-musleabi --target-dir target/cross >cross.log 2>&1 &
+          cross=$!
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo nextest run --locked --all-targets
+          wait "$cross" || { cat cross.log; exit 1; }
+          tail -1 cross.log
 
       - name: dependencies
         timeout-minutes: 15
         run: cargo deny check
 
-      # Cross-compilation is what ships. ring and aws-lc need a C compiler with musl
-      # headers; tuxweb/.cargo/config.toml points cc-rs at the runner image's zig.
-      - name: cross-build for the panel
-        timeout-minutes: 15
-        run: |
-          apt-get update -qq
-          apt-get install -y -qq file
-          cargo build --locked --release --target arm-unknown-linux-musleabi
-
       - name: the shipped binary is a static ARM executable
         timeout-minutes: 15
-        run: |
-          f=target/arm-unknown-linux-musleabi/release/tuxweb
-          file "$f"
-          file "$f" | grep -q "ARM" || { echo "not an ARM binary"; exit 1; }
-          file "$f" | grep -q "statically linked" || {
-            echo "not static -- the panel has glibc 2.5 and will not load it"; exit 1; }
+        run: tools/check-panel-binary target/cross/arm-unknown-linux-musleabi/release/tuxweb
