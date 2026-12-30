@@ -42,6 +42,9 @@ python3 weather-proxy.py --bind <proxy-ip> --ports 10086,80
 
 Supply `--lat <lat> --lon <lon>` to skip ZIP geocoding entirely.
 
+Open-Meteo (keyless) is the default backend. To use another, pass `--provider`
+(see [Choosing a provider](#choosing-a-weather-provider) below).
+
 For an always-on install, a sample [`weather-proxy.service`](../weather-proxy.service)
 systemd unit is included — it runs unprivileged under `DynamicUser=` in a
 locked-down sandbox; set your LAN IP in its `ExecStart`. Keep the proxy on your
@@ -56,7 +59,7 @@ LAN only — do not expose it to the internet.
 | `/<country>/sun/<zip>.xml` | Sunrise / sunset |
 
 The proxy geocodes the ZIP once (Nominatim), caches the coordinates, pulls live
-data from Open-Meteo, and caches each result ~15 minutes.
+data from the selected provider, and caches each result ~15 minutes.
 
 ### Sunrise/sunset compatibility
 
@@ -101,6 +104,37 @@ curl http://<proxy-ip>:10086/US/cur/<zip>.xml
 ```
 
 You should get XML back.
+
+---
+
+## Choosing a weather provider
+
+Every provider is normalized to the same three feeds, so the panel never sees
+the difference. Pick one with `--provider`. **No API key is ever bundled** —
+keyed providers read their credential from a flag, a `*-file`, or an environment
+variable (prefer the file/env so the key never shows up in `ps`).
+
+| `--provider` | Key? | Notes |
+|---|---|---|
+| `open-meteo` *(default)* | no | Current + 5-day + sunrise/sunset. Non-commercial. |
+| `nws` | no | US only. NWS station obs + forecast. NWS has no sun data, so sunrise/sunset are filled from Open-Meteo for the same coordinates. |
+| `wunderground` | yes | The Weather Company v3 by geocode (a modern Weather Underground member key). One current + one daily call cover all three feeds. |
+| `weatherapi` | yes | [weatherapi.com](https://www.weatherapi.com/docs/) forecast + astronomy. Check your plan covers 5 forecast days. |
+| `weatherkit` | yes | **Stub / opt-in.** Apple WeatherKit; needs the operator's Apple Developer creds + server-side ES256 token signing, and Apple's mandatory attribution verified first. |
+| `homeassistant` | yes | **Stub.** Reads a local Home Assistant weather entity + daily forecast; token kept server-side. |
+
+Examples:
+
+```bash
+python3 weather-proxy.py --provider nws --bind <proxy-ip>
+python3 weather-proxy.py --provider wunderground --bind <proxy-ip> \
+        --wu-api-key-file /etc/weather-proxy/wu.key
+WEATHERAPI_KEY=... python3 weather-proxy.py --provider weatherapi --bind <proxy-ip>
+```
+
+Keyed providers accept `--<name>-key`, `--<name>-key-file`, or the matching
+environment variable (`WU_API_KEY`, `WEATHERAPI_KEY`). Home Assistant takes
+`--ha-url`, `--ha-token` / `--ha-token-file` (`HA_TOKEN`) and `--ha-entity`.
 
 ---
 
@@ -178,16 +212,34 @@ the proxy — the panel firmware is otherwise untouched.
 
 ## Data sources & attribution
 
-- **Weather:** [Open-Meteo](https://open-meteo.com/). The free API is for
-  **non-commercial** use ([terms](https://open-meteo.com/en/terms)); the data is
-  CC-BY 4.0 ([license](https://open-meteo.com/en/license)) and should be credited
-  as *"Weather data by Open-Meteo.com"*.
+Each provider carries its own terms. Use the one whose terms fit your use.
+
+- **Open-Meteo** (default): the free API is for **non-commercial** use
+  ([terms](https://open-meteo.com/en/terms)); data is CC-BY 4.0
+  ([license](https://open-meteo.com/en/license)), credit *"Weather data by
+  Open-Meteo.com"*.
+- **NWS / NOAA** ([api.weather.gov](https://www.weather.gov/documentation/services-web-api)):
+  US-government, public-domain data; the API asks for a descriptive `User-Agent`
+  with contact info (`--user-agent`).
+- **Weather Underground / The Weather Company**
+  ([PWS API](https://www.wunderground.com/pws-api)): governed by your content-
+  licensing agreement and the [TWC terms](https://trust.weather.com/privacy/terms-of-use).
+- **WeatherAPI.com** ([docs](https://www.weatherapi.com/docs/)): per their terms;
+  free plans require attribution to *WeatherAPI.com*.
+- **Apple WeatherKit** ([terms](https://developer.apple.com/weatherkit/)):
+  attribution is **mandatory** (the Apple Weather mark + legal link). Verify the
+  legacy widget can display it before enabling that provider.
 - **Geocoding:** [Nominatim / OpenStreetMap](https://operations.osmfoundation.org/policies/nominatim/),
   used only to resolve a ZIP to coordinates. The proxy honours the usage policy:
   ≤1 request/second process-wide, results cached, and a descriptive `User-Agent`
   (override with `--user-agent`); the endpoint is configurable (`--geocoder`),
   and `--lat/--lon` skips it entirely. Geocoding data © OpenStreetMap
   contributors (ODbL).
+
+> The legacy widget has no on-screen credit line, so attribution here is in the
+> proxy/startup logs and this doc. If you enable a provider whose terms require a
+> **visible** on-device credit (Apple WeatherKit in particular), confirm you can
+> satisfy that before using it.
 
 ---
 

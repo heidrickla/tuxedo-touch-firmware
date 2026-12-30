@@ -1,0 +1,12 @@
+{
+  "properties": {
+    "periods": [
+      {"startTime": "2026-12-30T06:00:00-06:00", "isDaytime": true,  "temperature": 63, "shortForecast": "Sunny"},
+      {"startTime": "2026-12-30T18:00:00-06:00", "isDaytime": false, "temperature": 46, "shortForecast": "Clear"},
+      {"startTime": "2026-12-31T06:00:00-06:00", "isDaytime": true,  "temperature": 68, "shortForecast": "Patchy Fog then Sunny"},
+      {"startTime": "2026-12-31T18:00:00-06:00", "isDaytime": false, "temperature": 57, "shortForecast": "Mostly Clear"},
+      {"startTime": "2027-01-01T06:00:00-06:00", "isDaytime": true,  "temperature": 74, "shortForecast": "Partly Sunny"},
+      {"startTime": "2027-01-01T18:00:00-06:00", "isDaytime": false, "temperature": 62, "shortForecast": "Chance Rain Showers"}
+    ]
+  }
+}

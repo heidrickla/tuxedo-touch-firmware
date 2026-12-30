@@ -1,0 +1,9 @@
+{
+  "temperature": 63,
+  "relativeHumidity": 26,
+  "windSpeed": 13,
+  "windDirection": 160,
+  "windDirectionCardinal": "SSE",
+  "iconCode": 32,
+  "wxPhraseShort": "Sunny"
+}

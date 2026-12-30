@@ -101,8 +101,9 @@ def main():
     count = 0
     for hour in range(12):
         for minute in range(60):
-            payload = {"daily": {"sunrise": [f"2026-12-30T{hour:02d}:{minute:02d}"],
-                                 "sunset": [f"2026-12-30T{hour+12:02d}:{minute:02d}"]}}
+            payload = {"daily": [{"date": "2026-12-30",
+                                  "sunrise": f"2026-12-30T{hour:02d}:{minute:02d}",
+                                  "sunset": f"2026-12-30T{hour+12:02d}:{minute:02d}"}]}
             day = ET.fromstring(proxy.build_sun_xml(payload)).find("day")
             actual = parser.pair(day.findtext("sunrise"), day.findtext("sunset"))
             expected = (hour, minute, hour + 12, minute)

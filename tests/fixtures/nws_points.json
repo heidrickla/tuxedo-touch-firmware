@@ -1,0 +1,9 @@
+{
+  "properties": {
+    "forecast": "https://api.weather.gov/gridpoints/FWD/80,110/forecast",
+    "observationStations": "https://api.weather.gov/gridpoints/FWD/80,110/stations",
+    "relativeLocation": {
+      "properties": {"city": "Springfield", "state": "IL"}
+    }
+  }
+}
