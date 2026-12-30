@@ -42,6 +42,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+from datetime import datetime
 import json
 import re
 import sys
@@ -327,38 +328,49 @@ def _weekday_abbr(iso: str) -> str:
 
 def build_sun_xml(weather: dict) -> str:
     daily = (weather or {}).get("daily") or {}
-
-    # The firmware's sun/astronomy parser (disassembled) routes the feed by the
-    # substring "city", then walks a <day> element reading <date>, <sunrise> and
-    # <sunset> child elements. The time values are parsed as "H:MM ..." with the
-    # hour at offset 0 and the minute at a FIXED offset +2, so the hour must be a
-    # single digit (no leading zero); _iso_to_12h already yields e.g. "7:24 AM".
-    # A plain <sun> root is never routed to a parser (hence sunrise/sunset stayed
-    # blank and the panel sat on "Requesting weather data").
     sunrise_list = daily.get("sunrise") or []
     sunset_list = daily.get("sunset") or []
-    sunrise_iso = sunrise_list[0] if sunrise_list else ""
-    sunset_iso = sunset_list[0] if sunset_list else ""
+    if not sunrise_list or not sunset_list:
+        raise ValueError("sun feed: missing sunrise or sunset")
+    sunrise = _parse_solar_time(sunrise_list[0])
+    sunset = _parse_solar_time(sunset_list[0])
+    if sunrise.date() != sunset.date() or sunrise >= sunset:
+        raise ValueError("sun feed: events must be ordered on the same local day")
+    days = daily.get("time") or []
+    if days and days[0] != sunrise.date().isoformat():
+        raise ValueError("sun feed: events do not match forecast date")
 
+    # Stock firmware stores the full strings for display but separately uses
+    # the decimal prefixes at byte 0 and byte 2 for the automation clock. The
+    # sunset consumer then adds 12 to the parsed hour; it ignores AM/PM.
+    # Never fabricate a sunrise/sunset time for missing or unrepresentable data.
     root = ET.Element("city")
     day_el = ET.SubElement(root, "day")
-    ET.SubElement(day_el, "date").text = sunrise_iso.split("T")[0] if sunrise_iso else ""
-    ET.SubElement(day_el, "sunrise").text = _iso_to_12h(sunrise_iso)
-    ET.SubElement(day_el, "sunset").text = _iso_to_12h(sunset_iso)
+    ET.SubElement(day_el, "date").text = sunrise.date().isoformat()
+    ET.SubElement(day_el, "sunrise").text = _panel_solar_time(sunrise, sunset=False)
+    ET.SubElement(day_el, "sunset").text = _panel_solar_time(sunset, sunset=True)
     return _xml_to_string(root)
 
 
-def _iso_to_12h(iso: str) -> str:
-    if not iso:
-        return "N/A"
-    try:
-        parts = iso.split("T")
-        hm = parts[1] if len(parts) > 1 else parts[0]
-        h, m = int(hm.split(":")[0]), int(hm.split(":")[1])
-        ap = "AM" if h < 12 else "PM"
-        return f"{h % 12 or 12}:{m:02d} {ap}"
-    except (ValueError, IndexError, AttributeError):
-        return "N/A"
+def _parse_solar_time(iso: str) -> datetime:
+    if not isinstance(iso, str) or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}", iso):
+        raise ValueError("sun feed: expected local ISO date and minute")
+    return datetime.strptime(iso, "%Y-%m-%dT%H:%M")
+
+
+def _panel_solar_time(value: datetime, *, sunset: bool) -> str:
+    """Encode a local time for the stock fixed-offset decimal parser.
+
+    Two-digit hours need a space in place of the colon, so strtol(s+2)
+    skips whitespace rather than stopping on a colon. Preserve the usual
+    colon for single-digit hours. Zero is needed for midnight/noon because
+    the panel uses raw sunrise hour and adds 12 to sunset hour.
+    """
+    if (value.hour >= 12) != sunset:
+        raise ValueError("sun feed: panel cannot represent this AM/PM event")
+    hour = value.hour % 12
+    separator = ":" if hour < 10 else " "
+    return f"{hour}{separator}{value.minute:02d} {'PM' if sunset else 'AM'}"
 
 
 def _xml_to_string(root: ET.Element) -> str:

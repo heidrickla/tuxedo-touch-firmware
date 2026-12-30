@@ -58,6 +58,42 @@ LAN only — do not expose it to the internet.
 The proxy geocodes the ZIP once (Nominatim), caches the coordinates, pulls live
 data from Open-Meteo, and caches each result ~15 minutes.
 
+### Sunrise/sunset compatibility
+
+The V5.3.21.0 stock firmware has a fixed-offset parser: the hour is read
+from byte 0 and the minute from byte 2. Its `fetch_today_sun_time()` consumer
+adds 12 to the parsed sunset hour, ignoring the AM/PM suffix for numeric
+calculations. `CWeatherCities::RefreshScreen()` uses the original text for
+its labels. As a result, a visually correct `10:37 AM` formerly produced
+10:00 for the panel's numeric sunrise. The proxy preserves standard text
+for single-digit hours (`7:24 AM`) and uses a space for two-digit hours
+(`10 37 AM`); midnight/noon use `0:MM AM/PM`. The latter formats are an
+intentional compatibility compromise until the stock parser is fixed.
+
+The sun feed returns HTTP 502 for missing, malformed, differently dated, or
+unrepresentable events (sunrise in the afternoon or sunset in the morning),
+rather than supplying a fabricated numeric time. A failed response does not
+prove that the panel discards an old cached value. Verify time-based rules
+on your own panel before relying on them, particularly after changing time
+zones or at extreme latitudes.
+
+The regular CI suite checks all 720 representable sunrise minutes and 720
+sunset minutes. For independent verification with a locally obtained and
+extracted **stock V5.3.21.0** ELF (not included in the repo), run:
+
+```sh
+python3 -m venv /tmp/tuxedo-solar-verify
+/tmp/tuxedo-solar-verify/bin/pip install pyelftools unicorn
+/tmp/tuxedo-solar-verify/bin/python ci/verify_solar_parser.py /path/to/stock/root/tuxedo
+```
+
+This executes the actual ARM numeric conversion slices and time consumer,
+with only `strtol` stubbed through the host's libc. It pins the input ELF
+SHA-256, checks a known failing colon time, and verifies all 1,440 corrected
+individual times. It is not a complete Qt/UI or physical-panel test and
+requires no panel access. No vendor binary is redistributed.
+
+
 Check it directly before touching any panel:
 
 ```bash

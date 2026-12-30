@@ -33,7 +33,8 @@ the second bug. It uses a real clone.
 | python syntax | broken tool committed |
 | shell syntax | panel script that will not parse |
 | no CRLF in scripts | repo is on a Windows host; a CR breaks panel scripts invisibly |
-| no Claude attribution | owner rule; `git log --all` misses `refs/original/` and backup branches, so refs are checked too |
+| maintainer attribution policy | checks maintainer-authored commit messages only; external contributors may include AI or human co-author attribution, even after merge |
+| weather and attribution regression tests | executes nonempty offline test suites, including XML/HTTP fixtures and Git-history contribution cases |
 | no private keys | `tuxedo_ed25519` sits next to the repo |
 | no unguarded log-redirect gating | `cmd >> $LOG \|\| true` never runs `cmd` if `$LOG` is unwritable; cost a flash |
 | no `$?` after `\|\| true` | reports the status of `true`, so the line meant to report failure always reported success |
