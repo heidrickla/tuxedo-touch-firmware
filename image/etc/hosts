@@ -20,3 +20,10 @@
 #10.0.0.1   tccaps.honeywell.com
 #10.0.0.1   ie3bvutux003.honeywell.com
 #10.0.0.1   www.tuxedotouchtoolkit.com
+#
+# Weather proxy. Uncomment these three and set the address to the machine
+# running weather-proxy.py (see docs/WEATHER-PROXY-SETUP.md). Leaving them
+# commented keeps stock behaviour; the weather widget stays dark until set.
+#10.0.0.1   weather.tuxconnect.info
+#10.0.0.1   weather1.tuxconnect.info
+#10.0.0.1   weather2.tuxconnect.info

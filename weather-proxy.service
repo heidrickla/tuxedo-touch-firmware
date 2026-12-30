@@ -1,0 +1,24 @@
+[Unit]
+Description=Weather proxy for Tuxedo Touch panels
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Runs unprivileged on an ephemeral system user inside a locked-down sandbox.
+DynamicUser=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+# Replace the documentation IP with this host's LAN address, and the path with
+# wherever you place weather-proxy.py. Default port is 10086 (the panel's port).
+ExecStart=/usr/bin/python3 /opt/weather-proxy/weather-proxy.py --bind 192.0.2.10 --ports 10086
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
