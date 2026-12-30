@@ -1,0 +1,18 @@
+[Unit]
+Description=Weather proxy for Tuxedo Touch panels
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+# Adjust the path to wherever you place weather-proxy.py.
+ExecStart=/usr/bin/python3 /opt/weather-proxy/weather-proxy.py
+# Panels reach the proxy via /etc/hosts, so no DNS responder is needed.
+# To also serve LAN DNS, append: --dns --weather-ip <proxy-ip> --upstream-dns <router-ip>
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
