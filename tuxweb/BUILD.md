@@ -1,9 +1,18 @@
 # Building tuxweb
 
-    ssh claude@203.0.113.40                      # key ~/.ssh/fwbuild_ed25519
-    export RUSTUP_HOME=/build/rt/rustup CARGO_HOME=/build/rt/cargo
-    export PATH=$CARGO_HOME/bin:$PATH
-    cargo build --release --target arm-unknown-linux-musleabi
+Build from the repository's `tuxweb/` directory on Linux. Use Rust 1.98.1
+(the CI toolchain), Zig 0.16 on PATH, and the ARM target:
+
+```bash
+rustup target add --toolchain 1.98.1 arm-unknown-linux-musleabi
+cargo +1.98.1 build --locked --release --target arm-unknown-linux-musleabi
+tools/check-panel-binary target/arm-unknown-linux-musleabi/release/tuxweb
+```
+
+For a host build and an isolated browser demo, see
+[Development](../docs/development.md#try-tuxweb-without-a-panel).
+The [release record](../docs/RELEASES.md) distinguishes source builds from
+firmware that has actually been flashed.
 
 **The target is `arm-unknown-linux-musleabi`.** `armv6-unknown-linux-musleabihf`
 is not a rustc target — only `arm-*` and `armv7-*` exist.
@@ -23,7 +32,7 @@ Run on Linux before a push; CI (`tuxweb` job) runs the same.
 |---|---|
 | format | `cargo fmt --check` |
 | lint | `cargo clippy --locked --all-targets -- -D warnings` |
-| test | `cargo test --locked --all-targets` |
+| test | `cargo nextest run --locked --all-targets` (or local `cargo test --locked --all-targets`) |
 | dependencies | `cargo deny check` (`deny.toml`) |
 | cross-build | the build above, then `tools/check-panel-binary <binary>`: static ARM |
 

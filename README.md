@@ -1,167 +1,60 @@
 # Honeywell Tuxedo Touch WIFI firmware
 
-A reproducible patched firmware, a replacement web server (`tuxweb`) and the reverse-engineering record for the Honeywell Tuxedo Touch WIFI (`TUXW_V5.3.21.0_VA`) on a VISTA-21iP.
+[![Checks](https://github.com/heidrickla/tuxedo-touch-firmware/actions/workflows/ci.yml/badge.svg)](https://github.com/heidrickla/tuxedo-touch-firmware/actions/workflows/ci.yml) [![License: GPL-3.0](https://img.shields.io/badge/License-GPL--3.0-blue.svg)](LICENSE)
 
-| Status page | Armed, exit delay running | Disarm code pad |
-|---|---|---|
-| ![tuxweb status page, ready to arm](docs/images/tuxweb-status.png) | ![tuxweb status page, armed stay with the exit countdown](docs/images/tuxweb-armed.png) | ![tuxweb disarm code pad](docs/images/tuxweb-disarm-pad.png) |
+Keep a Honeywell Tuxedo Touch WIFI useful on your local network with patched firmware, a Rust replacement web server (tuxweb), and an optional self-hosted weather proxy. No cloud account is required for local panel control.
 
-tuxweb's own pages, captured on the bench rig against a fake panel.
+| Status | Armed stay |
+|---|---|
+| ![tuxweb showing a simulated disarmed panel ready to arm](docs/images/tuxweb-status.png) | ![tuxweb showing a simulated armed stay panel and exit delay](docs/images/tuxweb-armed.png) |
 
-## Quick start
+The actual tuxweb browser UI running against a simulated panel. See [all screenshots](docs/screenshots.md).
 
-Install and check the checkout:
+## Get started
 
-```bash
-git clone https://github.com/heidrickla/tuxedo-touch-firmware && cd tuxedo-touch-firmware && bash ci/checks.sh
-```
+| If you want to… | Start here |
+|---|---|
+| Connect an existing panel to Home Assistant | [Honeywell Tuxedo Touch for Home Assistant](https://github.com/heidrickla/ha-tuxedo-touch) |
+| Restore the touchscreen's weather widget | [Weather proxy setup](docs/WEATHER-PROXY-SETUP.md); a separate LAN service, no tuxweb replacement required |
+| Try tuxweb without hardware | [Local demo and checks](docs/development.md#try-tuxweb-without-a-panel) |
+| Build custom firmware for a compatible panel | [Firmware build and recovery](docs/TUXEDO-BUILD.md), [release/verification history](docs/RELEASES.md) and [backup and recovery](docs/RECOVERY-BACKUP.md) |
 
-The last line is `all checks passed`.
-
-Run tuxweb's sign-in, status, arm and disarm pages end to end on Linux, with no panel (real kernel message queues, a fake `/tuxedo` and a throwaway account):
-
-```bash
-(cd tuxweb && cargo build --locked)
-unshare -Ur --ipc bash -c 'echo 64 > /proc/sys/fs/mqueue/msg_max && BIN=tuxweb/target/debug/tuxweb bash emu/ui-serve-test.sh'
-```
-
-The last line is `OK ui-serve (plaintext)`. Set `TLS=1` inside the quotes to run it over TLS with a throwaway certificate.
-
-| Symptom | Cause | Fix |
-|---|---|---|
-| `mq_open /Q_ServCmdTrsmtr: Invalid argument` | the queues hold 32 messages and the kernel's `fs.mqueue.msg_max` is 10 | run it in the `unshare` form above, or as root |
-| `ABORT: no tuxweb at /work/...` | `BIN` not set | pass `BIN=tuxweb/target/debug/tuxweb` |
-| `skip author-identifier scan (no ci/pubscan.local ...)` | a fresh clone has no local identifier list | expected; `ci/pubscan.local.example` documents the format |
+This is a source project, not an official Resideo update. The vendor firmware image is not bundled; obtain the matching stock image separately. Back up the panel and make sure touchscreen recovery is available before any firmware change.
 
 ## Requirements
 
-| For | Needs |
+| Need | Detail |
 |---|---|
-| Analysis tools and `ci/checks.sh` | Linux, Python 3.12 or newer, `numpy` (`tuxedo_hdr.py`), git |
-| tuxweb | Rust 1.98.1, `cargo-nextest`, `cargo-deny`, openssl for the bench |
-| tuxweb for the panel | target `arm-unknown-linux-musleabi`, zig 0.16 as the C compiler (`tuxweb/BUILD.md`) |
-| Emulation rig | `qemu-user` and an extracted root filesystem (`emu/README.md`, `ssh/BUILD.md`) |
-| Live work | a Tuxedo Touch WIFI on `TUXW_V5.3.21.0_VA` with root SSH, and someone at the touchscreen for a flash |
+| Device | Honeywell Tuxedo Touch WIFI, stock `TUXW_V5.3.21.0_VA`; verified on a VISTA-21iP |
+| Network | Local network; keep the panel and optional proxy off the public internet |
+| Weather proxy | Always-on LAN host; Python 3.12+ recommended (standard library only); a provider key only when required |
+| Development | Linux, Python 3.12+, numpy, Git; Rust 1.98.1 and the tools in [tuxweb build](tuxweb/BUILD.md) for the web server |
+| Firmware work | Matching stock image and a recovery plan; [build documentation](docs/TUXEDO-BUILD.md) explains the additional tools |
 
-## The push stream
+## What you get
 
-The panel has a push stream that reports alarm state directly and never answers `"Not available"`:
-
-```
-GET /SimpleDebugger.interface/G.
-```
-
-The path needs the slash before `G.`. On stock firmware it needs no credential on ports 80, 443, 6280 and 9443, and carries the armed state, the exit-delay countdown and a scan of other LAN devices (`tls/THREAT-MODEL.md` section 3). Patch P13 requires a signed-in session there and answers `401` without one on all four listeners; an authenticated client still receives every frame.
-
-## Building and flashing
-
-The firmware is rebuilt from the stock image plus a recorded patch set.
-
-| File | Does |
+| Feature | What it does |
 |---|---|
-| `patches.tsv` | The authoritative patch set: 285 sites in patches P1 to P16. Applied to the stock binaries it reproduces the shipped build byte for byte |
-| `apply-patches.py` | Applies or checks the table against a staged root filesystem |
-| `build-image.sh` | Stock payload plus `patches.tsv` to a flashable `app2.hdr`, with a round-trip check that tells a broken toolchain from a broken patch |
-| `push-image.sh` | Puts an image on the panel's SD card over the network, md5-verified on the panel |
-| `verify-panel.sh` | Checks the running panel against `patches.tsv`, plus listeners, services, NAND and hosts |
-| `commands.tsv` | The IPC command dictionary with the vendor's handler names, regenerated by `dispatch_tree.py` |
-| `emu/` | Runs the panel's ARM binaries under `qemu-user`, so a request-path patch is proven before it is flashed |
+| Patched firmware | Reproducible stock-image patch set, including fixes to web login and the event stream |
+| tuxweb | Local browser sign-in, status, keypad display, live changes and arm/disarm controls |
+| Integration API | Compatible alarm state API and authenticated push stream for Home Assistant; owner-managed TLS and certificates |
+| Weather widget | Current conditions, up to five forecast days, sunrise and sunset via a separate host |
+| Development tools | Firmware extraction/build verification, offline regression fixtures and a simulated panel |
 
-Release history and per-release verification: `docs/RELEASES.md`.
+The weather proxy supports Open-Meteo (default, no key), NWS (US only, no key; solar times from Open-Meteo), Weather Underground / The Weather Company, and WeatherAPI.com. Apple WeatherKit and Home Assistant weather backends are **not implemented** yet. See [provider setup and limitations](docs/WEATHER-PROXY-SETUP.md#choosing-a-weather-provider).
 
-## tuxweb
+## Documentation
 
-`tuxweb/` is a static ARM binary that replaces the vendor web server `Barracuda` on the panel. It reads the panel's IPC queues directly.
-
-| Feature | Detail |
+| Page | Covers |
 |---|---|
-| Browser pages | Sign-in against the panel's own web accounts; status page with arm state, the keypad display, zones and live updates; Arm stay, Arm away and Arm instant without a code; disarm with a code pad. Compiled into the binary from `tuxweb/ui/`, dark |
-| Page security | HttpOnly, Secure, SameSite=Strict session cookie; CSRF token and same-origin check on commands; a content security policy on pages, assets and 404s; a wait after three wrong passwords |
-| API | The vendor's `/system_http_api/API_REV01` paths and response shapes (`GetSecurityStatus`, `ArmWithCode`, `DisarmWithCode`), plus `GetCapabilities` and `InstallCertificate` |
-| API auth | Admin-issued bearer tokens: `tuxweb --issue-token <label>`, `--revoke-token`, `--list-tokens`; the store is re-read on each check |
-| Push stream | The legacy stream re-served byte for byte, one upstream subscription fanned out to many clients, behind the token gate |
-| TLS | rustls with an owner-run CA (`tls/`) |
-| Accounts | `tuxweb --accounts <tuxedo-binary> [store]` lists the panel's web account slots |
+| [Weather proxy setup](docs/WEATHER-PROXY-SETUP.md) | Installation, provider keys, local configuration, verification and rollback |
+| [Screenshots](docs/screenshots.md) | Actual browser screens from a simulated panel, with capture provenance |
+| [Reference](docs/reference.md) | Features, supported behavior, limitations, tools and engineering document index |
+| [Troubleshooting](docs/troubleshooting.md) | Weather errors, login behavior, browser and local build problems |
+| [Development](docs/development.md) | Quick start, simulated panel, tests, contribution and publishing conventions |
+| [Build and recovery](docs/TUXEDO-BUILD.md) | Stock image, build and verification process |
+| [Release history](docs/RELEASES.md) | Previously flashed builds and distinct source-only changes |
+| [Issues](https://github.com/heidrickla/tuxedo-touch-firmware/issues) | Bug reports and requests |
+| [License](LICENSE) | GPL-3.0 |
 
-Design and stage record: `docs/WEBSERVER-REPLACEMENT.md`. Build and gates: `tuxweb/BUILD.md`.
-
-## The web login lockout
-
-| Firmware | Behaviour | Recovery |
-|---|---|---|
-| Stock | every web account is disabled after three failed logins, with no timeout | at the touchscreen only: account setup, Enable All, Apply |
-| Patched | five attempts, then a 300-second lock held in memory; the same patch fixes a 56-byte heap overflow | wait, or reboot |
-
-No endpoint reports the version, model or firmware, so a client must assume the stock rule and never retry a rejected credential automatically. Every login outcome is HTTP 200; the body tells them apart:
-
-| Body contains | Meaning | Recovery |
-|---|---|---|
-| `reactivate an account` | the stock lockout has disabled every account | touchscreen only |
-| `create an user account`, without `reactivate` | no web accounts configured | create one |
-| neither | ordinary authentication failure, or the patched 300-second lock | wait |
-
-Byte-level detail and recovery: `docs/TUXEDO-LOCKOUT-PATCH.md`.
-
-## Tools
-
-| File | Does |
-|---|---|
-| `tuxedo_push.py` | Reads the push stream and decodes status frames (read-only) |
-| `tuxedo_api_console.py` | API console: REST, commands and the stream together |
-| `tuxedo_console.py` | Virtual-console client |
-| `tuxedo_status_probe.py` | Diagnoses why status goes stale, with a control |
-| `tuxedo_wake_experiment.py` | Repeated quiet and active cycles, for replication |
-| `fw_extract.py` | Carves filesystems out of header-wrapped firmware |
-| `tuxedo_jffs2.py`, `tuxedo_jffs2_extract.py` | JFFS2 handling for the root filesystem |
-| `tuxedo_hdr.py` | Reads, verifies and rebuilds the vendor firmware header, including the checksum the flasher enforces |
-| `ssh/tuxedo_remote.py` | Changes the panel's root filesystem over SSH |
-| `tuxedo_ota_server.py` | Serves firmware to the panel's own update client |
-| `tls/tuxedo-ca.py` | The owner-run CA for tuxweb's certificate |
-| `leakfix/` | Heap and leak probes, the fix builder and the leak patch rows |
-
-No tool stores a credential: each takes `--password`, reads `TUXEDO_PASSWORD` or prompts. On this panel the web password is also the panel user code.
-
-Data: `tuxedo_zone_tables.json` (zone types and descriptor words), `tuxedo_audit_bugs.json`, `tuxedo_refutations.json`.
-
-## Documents
-
-| File | Answers |
-|---|---|
-| `docs/TRAPS.md` | Mechanisms that produced wrong answers here; read first |
-| `docs/TUXEDO-README.md` | The original start-here, with its record of retracted conclusions |
-| `docs/TUXEDO-FINDINGS.md` | Why the status went unknown, measured and confirmed in the binaries |
-| `docs/TUXEDO-HA-ENRICHMENT.md` | What data is reachable from the panel, with live results |
-| `docs/TUXEDO-FIRMWARE.md` | Image format, flasher, kernel, OTA, the safe-write rule |
-| `docs/TUXEDO-BUILD.md` | Taking the stock image apart, changing the root filesystem, proving the rebuild |
-| `docs/RELEASES.md` | Each release: what shipped, how it was verified, how to rebuild it |
-| `docs/WEBSERVER-REPLACEMENT.md` | tuxweb design and stages |
-| `docs/PUSH-STREAM-AUTH.md` | P13 design and the live-panel procedure: deploy, rollback, restart budget |
-| `docs/TUXEDO-VERIFIED.md` | Ten high-severity findings put to reviewers told to refute them |
-| `docs/TUXEDO-AUDIT-BUGS.md` | 40 findings from the subsystem audit |
-| `docs/TUXEDO-LOCKOUT-PATCH.md` | The 3-strike lockout patch, with review and recovery |
-| `docs/TUXEDO-FIX-STATUS.md` | Where each bug is fixed: client side or firmware |
-| `docs/TUXEDO-VIRTUAL-CONSOLE-BUGS.md` | The virtual console's behaviour |
-| `docs/TUXEDO-ZONE-PROGRAMMING.md` | Zone types and the descriptor vocabulary |
-| `docs/TUXEDO-NTP-PROPOSAL.md` | Setting the clock from NTP with the vendor's own switched-off code |
-| `docs/CONFIG-EXPOSURE.md` | The `/Config/` binding and the patch that removes it |
-| `docs/SERVICES-6800-9443.md` | The supervis and Barracuda listeners on 6800 and 9443 |
-| `docs/PANEL-OUTBOUND.md` | Outbound connections the panel makes |
-| `docs/NEUTERED-TOOLS.md` | What the vendor disabled but left in the image |
-| `docs/MODERN-USERLAND.md` | Running modern libraries on the panel |
-| `docs/KERNEL-VERDICT.md` | Kernel and boot-chain replacement assessment |
-| `docs/ALLOCATOR-REWORK.md` | Scope-based freeing in the allocator: assessed and rejected |
-| `docs/RECOVERY-BACKUP.md` | Backup and recovery baseline |
-| `docs/DECOMPILER.md` | Headless Ghidra setup and scripts |
-| `docs/LIVE-RESULTS.md` | Every test run against the panel, with its outcome and date |
-| `tls/THREAT-MODEL.md` | Threat model for the push stream and TLS |
-
-## Related
-
-| | |
-|---|---|
-| Home Assistant integration | [`ha-tuxedo-touch`](https://github.com/heidrickla/ha-tuxedo-touch); its `docs/tuxedo_touch_api_notes.md` is the integration-side API reference |
-| Development | [docs/development.md](docs/development.md) |
-| Regression checks | [ci/README.md](ci/README.md) |
-| License | [GPL-3.0](LICENSE) |
-| Example addresses | RFC 5737: the panel is `203.0.113.5`; example MAC `00:d0:2d:00:00:01` (Resideo OUI, zeroed device bytes) |
-| Vendor | Resideo no longer develops this product |
+Thanks to [Mark (@mark-ramsey-ri)](https://github.com/mark-ramsey-ri) for the weather proxy and provider framework ([#2](https://github.com/heidrickla/tuxedo-touch-firmware/pull/2), [#4](https://github.com/heidrickla/tuxedo-touch-firmware/pull/4)).

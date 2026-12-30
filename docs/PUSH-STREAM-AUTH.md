@@ -1,5 +1,9 @@
 # Push-stream authentication for the Tuxedo Touch — patch design (proposed P13)
 
+> Historical P13 design and validation record. Later releases incorporated the
+> patch and tuxweb replaced the vendor web server. See [Releases](RELEASES.md)
+> and [Reference](reference.md) for the current distinction.
+
 Target: `/opt/webserver/Barracuda`, v12, md5 `c8971027bb9f77801d01713b4ae50b2f` (bench copy re-hashed this session: match).
 All offsets below are **FILE** offsets. For Barracuda, file = VA − 0x8000 (PT_LOAD3: off 0x0, vaddr 0x8000, filesz 0x54a084). The second load segment uses −0x10000; do not generalise the rule.
 

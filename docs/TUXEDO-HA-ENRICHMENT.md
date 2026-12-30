@@ -1,5 +1,9 @@
 # Richer Home Assistant data from the Tuxedo Touch — the gap
 
+> Historical integration research. For current supported entities and configuration,
+> see the [Home Assistant integration](https://github.com/heidrickla/ha-tuxedo-touch)
+> and [Reference](reference.md).
+
 **Headline: the REST API's non-Z-Wave surface really is thin — but there is a
 SECOND, security-oriented web-request surface in the binary that the REST API
 does not expose at all. It covers zones, the event log, multi-partition arming

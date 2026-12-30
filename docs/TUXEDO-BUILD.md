@@ -10,7 +10,11 @@ recorded, because the failure is the part worth not rediscovering.
 
 ---
 
-## 0. The short version
+> Historical first build: use the current repository build and verification scripts
+> and [Development](development.md) for current tooling. Read [Recovery and backup](RECOVERY-BACKUP.md)
+> and [Releases](RELEASES.md) before making firmware changes.
+
+## 0. The short version (original 2026-09-05 build)
 
 ```bash
 # one-time environment

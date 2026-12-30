@@ -6,6 +6,20 @@ rebuild it. The build recipe is in `TUXEDO-BUILD.md`; the patch set is
 
 ---
 
+## Current source — 2026-12-30 (not a flashed firmware release)
+
+- [#2](https://github.com/heidrickla/tuxedo-touch-firmware/pull/2): optional self-hosted weather proxy.
+- [#3](https://github.com/heidrickla/tuxedo-touch-firmware/pull/3): solar time compatibility verified against the stock numeric ARM parser; nonempty weather and attribution test suites in shared CI, contributor attribution exempted.
+- [#4](https://github.com/heidrickla/tuxedo-touch-firmware/pull/4): normalized provider framework and keyless Open-Meteo/NWS, keyed Weather Underground and WeatherAPI; WeatherKit and Home Assistant remain stubs. Invalid solar and missing forecast temperatures fail rather than fabricate values. Upstream exceptions are sanitized.
+- [Main CI at 618b935](https://github.com/heidrickla/tuxedo-touch-firmware/actions/runs/52846450026): 49 Python regressions, Rust lint/tests, dependency checks and static ARM cross-build passed. The setup-python Node annotation is a separate maintenance issue.
+
+The weather proxy is a separate LAN process. No new firmware image, panel flash,
+or physical-panel weather test is claimed for these merges. The
+[weather setup guide](WEATHER-PROXY-SETUP.md) distinguishes fixture checks and
+actual display/cache behavior.
+
+---
+
 ## v17 — 2026-09-29 — FLASHED 2026-09-29 AND VERIFIED
 
 **What it is: v16 with one file changed — tuxweb rebuilt from current `main`,

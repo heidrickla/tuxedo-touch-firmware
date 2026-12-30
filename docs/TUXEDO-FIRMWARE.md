@@ -1,5 +1,9 @@
 # Tuxedo Touch firmware — reverse-engineering notes
 
+> This is the original static reverse-engineering record, before the later build
+> and flash work. See [Release history](RELEASES.md) and [Build](TUXEDO-BUILD.md)
+> for the subsequent verified results.
+
 Working notes toward building a custom image. **Nothing here has been written
 to a device.** Everything is read from the official `TUXW_V5.3.21.0_CN`
 package.

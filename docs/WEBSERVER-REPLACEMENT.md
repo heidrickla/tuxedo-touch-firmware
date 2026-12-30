@@ -2,8 +2,12 @@
 
 Replacing the Barracuda web/TLS layer with a server built from scratch.
 
-Status: design. Nothing in this document has been built. Every claim carries an
-evidence label: **MEASURED** (run against the live panel or a built binary),
+This is the chronological design and implementation record. The replacement was
+cut over on a live panel in September 2026; subsequent browser, certificate and
+source changes are documented in stages below. For current user-facing features,
+see [Reference](reference.md) and [Screenshots](screenshots.md). For flashed builds,
+see [Releases](RELEASES.md). Earlier sections preserve the original design and
+evidence at the time. Each claim carries an evidence label: **MEASURED** (run against the live panel or a built binary),
 **READ** (traced in a binary, a config file or source), **INFERRED** (reasoned
 from the above). Where a mapping pass was adversarially reviewed and the review
 won, the corrected claim is the one used here and the original is kept next to
