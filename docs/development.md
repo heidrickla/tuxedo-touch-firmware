@@ -48,7 +48,7 @@ Details: `docs/TRAPS.md` section 6 and `docs/PUSH-STREAM-AUTH.md` R4.
 ## Conventions
 
 - Commit messages follow Conventional Commits: `type(scope): description`.
-- No agent attribution or co-author trailers in commits; `ci/checks.sh` refuses them.
+- The maintainer prefers no agent attribution or co-author trailers in their own commits. External contributors may include attribution; CI does not reject it.
 - Never send a verification tool's output to `/dev/null` or gate on a filtered log: judge a check by its exit status.
 - Mark a statement `[CONFIRMED]` only after tracing every branch into and out of the mechanism.
 - Anything that must work at boot runs under `qemu-user` in a chroot of the extracted root filesystem before it is flashed.

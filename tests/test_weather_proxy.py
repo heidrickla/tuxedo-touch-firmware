@@ -13,6 +13,8 @@ import socket
 import threading
 import time
 import unittest
+import re
+import xml.etree.ElementTree as ET
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -73,7 +75,6 @@ class BuilderTests(unittest.TestCase):
         self.assertEqual(out, _expected("sun.xml"))
         # Root must be <city> and times single-digit-hour "H:MM AM/PM".
         self.assertTrue(out.startswith("<city>"))
-        import re
         self.assertRegex(out, r"<sunrise>\d:\d\d (AM|PM)</sunrise>")
 
     def test_missing_optional_fields_degrade(self):
@@ -88,9 +89,37 @@ class BuilderTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             wp.build_forecast_xml({"daily": {"time": []}})
 
-    def test_sun_with_no_data_is_safe(self):
-        out = wp.build_sun_xml({"daily": {}})
-        self.assertIn("<sunrise>N/A</sunrise>", out)
+    def test_solar_times_round_trip_against_stock_numeric_contract(self):
+        # Stock parser calls decimal strtol at offsets 0 and 2; its consumer
+        # adds 12 unconditionally for sunset. Cover all representable minutes,
+        # not merely the visual XML strings in the golden fixture.
+        def decode(value, sunset=False):
+            def decimal_prefix(s):
+                match = re.match(r"\s*([+-]?[0-9]+)", s)
+                return int(match.group(1)) if match else 0
+            return decimal_prefix(value) + (12 if sunset else 0), decimal_prefix(value[2:])
+
+        for hour in range(12):
+            for minute in range(60):
+                weather = {"daily": {"sunrise": [f"2026-12-30T{hour:02d}:{minute:02d}"],
+                                     "sunset": [f"2026-12-30T{hour + 12:02d}:{minute:02d}"]}}
+                day = ET.fromstring(wp.build_sun_xml(weather)).find("day")
+                self.assertEqual(decode(day.findtext("sunrise")), (hour, minute))
+                self.assertEqual(decode(day.findtext("sunset"), True), (hour + 12, minute))
+        self.assertEqual(wp._panel_solar_time(wp._parse_solar_time("2026-12-30T10:37"),
+                                              sunset=False), "10 37 AM")
+
+    def test_solar_feed_rejects_missing_invalid_or_unrepresentable_times(self):
+        for data in ({},
+                     {"sunrise": [None], "sunset": ["2026-12-30T18:30"]},
+                     {"sunrise": ["2026-12-30T12:30"], "sunset": ["2026-12-30T18:30"]},
+                     {"sunrise": ["2026-12-30T06:30"], "sunset": ["2026-12-30T11:30"]},
+                     {"sunrise": ["2026-12-30T06:30"], "sunset": ["2026-12-31T18:30"]},
+                     {"sunrise": ["2026-12-30T06:99"], "sunset": ["2026-12-30T18:30"]},
+                     {"time": ["2026-12-31"], "sunrise": ["2026-12-30T06:30"],
+                      "sunset": ["2026-12-30T18:30"]}):
+            with self.subTest(data=data), self.assertRaises(ValueError):
+                wp.build_sun_xml({"daily": data})
 
 
 # ---------------------------------------------------------------------------
@@ -249,6 +278,12 @@ class ServerTests(unittest.TestCase):
         self.assertEqual(
             self._status(self._req("POST", "/US/cur/62704.xml",
                                    "Content-Length: 5000\r\n")), 413)
+
+    def test_invalid_solar_payload_502(self):
+        wp._openmeteo_http = lambda lat, lon: {"daily": {"sunrise": [], "sunset": []}}
+        response = self._send(self._req("GET", "/US/sun/62704.xml"))
+        self.assertIn(b"502", response.split(b"\r\n", 1)[0])
+        self.assertNotIn(b"<sunrise>", response)
 
     def test_upstream_failure_502(self):
         def boom(lat, lon):
