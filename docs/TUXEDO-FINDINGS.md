@@ -1,5 +1,9 @@
 # Honeywell Tuxedo Touch — why the alarm status goes unknown
 
+> Historical investigation: the status below reflects the original measurement.
+> Later verified corrections and live results are in [Live results](LIVE-RESULTS.md)
+> and [Release history](RELEASES.md).
+
 **Status: mechanism confirmed in the firmware binaries. One secondary claim
 (whether polling holds an awake feed) still under test overnight.**
 

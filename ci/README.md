@@ -7,7 +7,7 @@ that happened in this project.
     ci/checks.sh --list     names only
     ci/install-hooks.sh     install as a pre-push hook
 
-`.gitea/workflows/ci.yml` (the forge's runner) and `.github/workflows/ci.yml` (GitHub's runners) run it on push as the `regression` job. Their `tuxweb` job runs `cargo fmt --check`, clippy, `cargo nextest run`, `cargo deny check`, a cross-build for `arm-unknown-linux-musleabi`, and an assertion that the result is a static ARM binary; GitHub's adds a host release build. The cross-build is in CI rather than only in `BUILD.md` because it has its own failure mode: `ring` needs a C cross-compiler and `cc-rs` looks for one Ubuntu does not ship.
+`.gitea/workflows/ci.yml` (the forge's runner) and `.github/workflows/ci.yml` (GitHub's runners) run it on push as the `regression` job. Their `tuxweb` job runs `cargo fmt --check`, clippy, `cargo nextest run`, `cargo deny check`, a cross-build for `arm-unknown-linux-musleabi`, and an assertion that the result is a static ARM binary; GitHub's adds a host release build. The cross-build is in CI rather than only in `BUILD.md` because it has its own failure mode: `ring` and `aws-lc` need a musl-compatible C cross-compiler. See [tuxweb build](../tuxweb/BUILD.md). The regression job uses Python 3.12, installs numpy for header fixtures and runs the weather and attribution suites.
 
 The forge's `tuxweb` job caches the crate registry and `tuxweb/target` with `actions/cache`, keyed on the toolchain and `tuxweb/Cargo.lock`. GitHub's uses `Swatinem/rust-cache`, which cannot hit on the forge: its cache version hashes the absolute target path, and the forge runner's workspace path changes every run.
 

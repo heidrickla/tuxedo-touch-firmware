@@ -11,10 +11,12 @@ served by Resideo/AlarmNet, which has been shut down, so a stock panel shows no
 weather.
 
 [`weather-proxy.py`](../weather-proxy.py) is a drop-in replacement: it serves the
-same three feeds, backed by [Open-Meteo](https://open-meteo.com/) (free, no API
-key), and you point the panel at it with a single `/etc/hosts` entry — the same
-redirect mechanism this image already uses to neutralize the other dead AlarmNet
-hosts. No DNS server, no routing changes, no per-panel network config.
+same three feeds from a selected backend. [Open-Meteo](https://open-meteo.com/)
+is the keyless default; NWS, Weather Underground and WeatherAPI are also
+implemented. The only panel-side change is opting in to the three weather
+hostname entries in `/etc/hosts`. No DNS server or routing change is required.
+The proxy is a separate LAN process; it does not require tuxweb, and does not
+replace the touchscreen UI.
 
 > The weather worker opens the **hostname** `weather.tuxconnect.info:10086`
 > (confirmed by packet capture) — it never dials the old Resideo IPs. So there
@@ -28,16 +30,16 @@ the proxy on (e.g. `192.0.2.10`), and `<zip>` is your panel's ZIP (e.g. `10001`)
 
 ## Step 1 — Stand up the proxy
 
-`weather-proxy.py` is Python 3.8+, standard library only. Run it on an always-on
-host on your LAN and note that host's IP (that becomes `<proxy-ip>`).
+`weather-proxy.py` uses only the Python standard library. Python 3.12 or newer
+is recommended (the current CI tests use 3.12). Run it on an always-on host
+on your LAN and note its IP (that becomes `<proxy-ip>`).
 
 It binds `127.0.0.1:10086` by default (safe), so you must pass your LAN address
 for the panel to reach it. Port 10086 is unprivileged — no root needed:
 
 ```bash
-python3 weather-proxy.py --bind <proxy-ip>          # serves 10086 on the LAN
-# add more ports if you want, e.g. a browser-friendly 80:
-python3 weather-proxy.py --bind <proxy-ip> --ports 10086,80
+PROXY_IP=192.0.2.10   # replace this documentation address with your LAN IP
+python3 weather-proxy.py --bind "$PROXY_IP"          # serves 10086 on the LAN
 ```
 
 Supply `--lat <lat> --lon <lon>` to skip ZIP geocoding entirely.
@@ -48,18 +50,26 @@ Open-Meteo (keyless) is the default backend. To use another, pass `--provider`
 For an always-on install, a sample [`weather-proxy.service`](../weather-proxy.service)
 systemd unit is included — it runs unprivileged under `DynamicUser=` in a
 locked-down sandbox; set your LAN IP in its `ExecStart`. Keep the proxy on your
-LAN only — do not expose it to the internet.
+LAN only — do not expose it to the internet. The sample service has no privileged-port
+capabilities, so keep port 10086; additional low ports may require privileges.
+For keyed providers, configure the selected provider and its key file or secret
+environment in the service. The dynamic service user must be able to read the
+credential securely; do not make it publicly readable or put a key in ExecStart.
 
 ### Feeds it serves
 
 | Path | Feed |
 |------|------|
 | `/<country>/cur/<zip>.xml` | Current conditions |
-| `/<country>/for/<zip>.xml` | 5-day forecast |
+| `/<country>/for/<zip>.xml` | Up to five forecast days |
 | `/<country>/sun/<zip>.xml` | Sunrise / sunset |
 
 The proxy geocodes the ZIP once (Nominatim), caches the coordinates, pulls live
 data from the selected provider, and caches each result ~15 minutes.
+Incomplete daily high/low temperatures return HTTP 502 rather than a false 0°F.
+For NWS this can occur when the first forecast period is already nighttime.
+An unavailable solar source may leave current conditions working while the sun
+feed returns 502; see [Troubleshooting](troubleshooting.md#weather).
 
 ### Sunrise/sunset compatibility
 
@@ -100,19 +110,26 @@ requires no panel access. No vendor binary is redistributed.
 Check it directly before touching any panel:
 
 ```bash
-curl http://<proxy-ip>:10086/US/cur/<zip>.xml
+PROXY_IP=192.0.2.10   # replace with your running proxy
+ZIP=10001             # replace with the panel ZIP
+for feed in cur for sun; do
+    curl --fail --show-error "http://$PROXY_IP:10086/US/$feed/$ZIP.xml"
+    printf '\n'
+done
 ```
 
-You should get XML back.
+A complete provider response should return XML for each feed. A 502 indicates
+that the corresponding upstream data could not be served; it is not a
+screenshot or a substitute for checking actual widget rendering.
 
 ---
 
 ## Choosing a weather provider
 
-Every provider is normalized to the same three feeds, so the panel never sees
-the difference. Pick one with `--provider`. **No API key is ever bundled** —
-keyed providers read their credential from a flag, a `*-file`, or an environment
-variable (prefer the file/env so the key never shows up in `ps`).
+Each implemented provider normalizes to the three feeds. Pick one with
+`--provider`. **No API key is ever bundled.** Prefer a private key file or
+secret environment variable to a CLI key flag, which can appear in process listings.
+The stub names below are not usable backends yet.
 
 | `--provider` | Key? | Notes |
 |---|---|---|
@@ -120,21 +137,29 @@ variable (prefer the file/env so the key never shows up in `ps`).
 | `nws` | no | US only. NWS station obs + forecast. NWS has no sun data, so sunrise/sunset are filled from Open-Meteo for the same coordinates. |
 | `wunderground` | yes | The Weather Company v3 by geocode (a modern Weather Underground member key). One current + one daily call cover all three feeds. |
 | `weatherapi` | yes | [weatherapi.com](https://www.weatherapi.com/docs/) forecast + astronomy. Check your plan covers 5 forecast days. |
-| `weatherkit` | yes | **Stub / opt-in.** Apple WeatherKit; needs the operator's Apple Developer creds + server-side ES256 token signing, and Apple's mandatory attribution verified first. |
-| `homeassistant` | yes | **Stub.** Reads a local Home Assistant weather entity + daily forecast; token kept server-side. |
+| `weatherkit` | Not yet | **Stub.** Planned Apple WeatherKit support; would need operator-provided developer credentials, ES256 signing and verified attribution. |
+| `homeassistant` | Not yet | **Stub.** Planned local Home Assistant weather entity and daily forecast backend. |
 
 Examples:
 
 ```bash
-python3 weather-proxy.py --provider nws --bind <proxy-ip>
-python3 weather-proxy.py --provider wunderground --bind <proxy-ip> \
+PROXY_IP=192.0.2.10   # replace with your LAN IP
+python3 weather-proxy.py --provider nws --bind "$PROXY_IP"
+# Or choose a keyed provider using a private file you already provisioned:
+python3 weather-proxy.py --provider wunderground --bind "$PROXY_IP" \
         --wu-api-key-file /etc/weather-proxy/wu.key
-WEATHERAPI_KEY=... python3 weather-proxy.py --provider weatherapi --bind <proxy-ip>
+python3 weather-proxy.py --provider weatherapi --bind "$PROXY_IP" \
+        --weatherapi-key-file /etc/weather-proxy/weatherapi.key
 ```
 
-Keyed providers accept `--<name>-key`, `--<name>-key-file`, or the matching
-environment variable (`WU_API_KEY`, `WEATHERAPI_KEY`). Home Assistant takes
-`--ha-url`, `--ha-token` / `--ha-token-file` (`HA_TOKEN`) and `--ha-entity`.
+| Provider | Private file option | Environment variable | Optional flag (less private) |
+|---|---|---|---|
+| Weather Underground | `--wu-api-key-file` | `WU_API_KEY` | `--wu-api-key` |
+| WeatherAPI | `--weatherapi-key-file` | `WEATHERAPI_KEY` | `--weatherapi-key` |
+
+The Home Assistant and WeatherKit names currently exit with a stub error;
+no real credentials are needed for them. Upstream failures log sanitized error
+categories rather than the URL or API key.
 
 ---
 
@@ -203,8 +228,9 @@ Weather delivery is opt-in, so removing it is just undoing Step 2 and stopping
 the proxy — the panel firmware is otherwise untouched.
 
 - **Running panel:** re-comment the three weather lines in `/etc/hosts` (prefix
-  each with `#`, or restore the shipped values) and the widget returns to its
-  stock (dark) state on the next fetch. Nothing else changes.
+  each with `#`, or restore the shipped values). This removes the local
+  weather override; the widget may keep its cached values until it refreshes.
+  The panel's cache behavior on failure has not been independently verified.
 - **Image:** leave the three weather lines in `image/etc/hosts` commented (their
   shipped state) and reflash.
 - **Proxy host:** `sudo systemctl disable --now weather-proxy` (or stop the

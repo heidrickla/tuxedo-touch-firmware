@@ -1,4 +1,8 @@
 # Honeywell Tuxedo Touch WIFI — Web Login Lockout
+
+> Historical vendor web-server patch specification; later releases are documented
+> in [Releases](RELEASES.md). tuxweb's browser sign-in uses a separate backoff
+> mechanism; see [Troubleshooting](troubleshooting.md#web-server-and-integration).
 ## Patch Specification: 3-strikes-permanent → 5-strikes / 5-minute self-clearing
 
 **Target firmware:** TUXW_V5.3.21.0

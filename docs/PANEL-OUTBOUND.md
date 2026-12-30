@@ -1,5 +1,9 @@
 # Outbound connections the panel makes on its own
 
+> This is the dated outbound-network assessment. The opt-in weather proxy is a
+> separate feature documented in [Weather proxy setup](WEATHER-PROXY-SETUP.md);
+> no new physical-panel network capture is claimed here.
+
 Observed 2026-09-06 on the live unit, read-only. Nothing was changed.
 
 ## ANSWERED by the owner: this is the Resideo mobile-app camera relay

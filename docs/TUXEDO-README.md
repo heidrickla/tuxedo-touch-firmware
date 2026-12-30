@@ -1,4 +1,6 @@
-# Honeywell Tuxedo Touch — start here
+# Honeywell Tuxedo Touch — original research overview
+
+> Historical research record. For current source, setup, screenshots and supported behavior, start with the [repository README](../README.md) and [Reference](reference.md). Later findings are preserved in the linked engineering records.
 
 Reverse-engineering a Tuxedo Touch WIFI on a VISTA-21iP. What began as "can we
 update or patch the firmware to fix a buggy panel" ended somewhere better.

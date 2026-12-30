@@ -1,5 +1,8 @@
 # What is actually fixed, and where
 
+> This is the September 9, 2026 fix-status snapshot. Later flashed builds are recorded
+> in [Releases](RELEASES.md); current source behavior is summarized in [Reference](reference.md).
+
 Status 2026-09-09. **v14 is built, flashed and running** (see `RELEASES.md`) — the
 first image whose `Barracuda` md5 equals the binary the panel actually runs, so drift
 is NONE and no fix exists only as a live SSH edit. `./verify-panel.sh` confirms every
