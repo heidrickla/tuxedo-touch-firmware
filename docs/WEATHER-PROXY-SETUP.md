@@ -31,15 +31,21 @@ the proxy on (e.g. `192.0.2.10`), and `<zip>` is your panel's ZIP (e.g. `10001`)
 `weather-proxy.py` is Python 3.8+, standard library only. Run it on an always-on
 host on your LAN and note that host's IP (that becomes `<proxy-ip>`).
 
+It binds `127.0.0.1:10086` by default (safe), so you must pass your LAN address
+for the panel to reach it. Port 10086 is unprivileged — no root needed:
+
 ```bash
-# Serves HTTP on ports 80 and 10086 (10086 is the port the panel uses).
-# No DNS responder needed — the /etc/hosts step below is the delivery path.
-sudo python3 weather-proxy.py
+python3 weather-proxy.py --bind <proxy-ip>          # serves 10086 on the LAN
+# add more ports if you want, e.g. a browser-friendly 80:
+python3 weather-proxy.py --bind <proxy-ip> --ports 10086,80
 ```
 
+Supply `--lat <lat> --lon <lon>` to skip ZIP geocoding entirely.
+
 For an always-on install, a sample [`weather-proxy.service`](../weather-proxy.service)
-systemd unit is included. Keep the proxy on your LAN only — do not expose it to
-the internet.
+systemd unit is included — it runs unprivileged under `DynamicUser=` in a
+locked-down sandbox; set your LAN IP in its `ExecStart`. Keep the proxy on your
+LAN only — do not expose it to the internet.
 
 ### Feeds it serves
 
@@ -121,13 +127,31 @@ curl -s http://weather.tuxconnect.info:10086/US/cur/<zip>.xml | head
 
 ---
 
-## Optional — DNS instead of /etc/hosts
+## Rollback
 
-If you cannot edit `/etc/hosts` (e.g. a deployment where the image is fixed),
-`weather-proxy.py --dns --weather-ip <proxy-ip> --upstream-dns <router-ip>`
-runs a small DNS responder: it answers the three weather hostnames with
-`<proxy-ip>` and forwards everything else to your router. Then point the panel's
-DNS at the proxy. This is **not** needed for the `/etc/hosts` path above.
+Weather delivery is opt-in, so removing it is just undoing Step 2 and stopping
+the proxy — the panel firmware is otherwise untouched.
+
+- **Running panel:** re-comment the three weather lines in `/etc/hosts` (prefix
+  each with `#`, or restore the shipped values) and the widget returns to its
+  stock (dark) state on the next fetch. Nothing else changes.
+- **Image:** leave the three weather lines in `image/etc/hosts` commented (their
+  shipped state) and reflash.
+- **Proxy host:** `sudo systemctl disable --now weather-proxy` (or stop the
+  process). No other services were added.
+
+## Data sources & attribution
+
+- **Weather:** [Open-Meteo](https://open-meteo.com/). The free API is for
+  **non-commercial** use ([terms](https://open-meteo.com/en/terms)); the data is
+  CC-BY 4.0 ([license](https://open-meteo.com/en/license)) and should be credited
+  as *"Weather data by Open-Meteo.com"*.
+- **Geocoding:** [Nominatim / OpenStreetMap](https://operations.osmfoundation.org/policies/nominatim/),
+  used only to resolve a ZIP to coordinates. The proxy honours the usage policy:
+  ≤1 request/second process-wide, results cached, and a descriptive `User-Agent`
+  (override with `--user-agent`); the endpoint is configurable (`--geocoder`),
+  and `--lat/--lon` skips it entirely. Geocoding data © OpenStreetMap
+  contributors (ODbL).
 
 ---
 

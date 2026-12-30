@@ -2,72 +2,152 @@
 """
 Weather proxy for Tuxedo Touch panels.
 
-Serves the XML weather feeds that the panel's /tuxedo application expects,
-backed by Open-Meteo (free, no API key).  Run this on any machine on the
-LAN and point the panel's /etc/hosts at it:
+Serves the three XML weather feeds the panel's /tuxedo app expects, backed by
+Open-Meteo (free, no API key). Run it on a LAN host and point the panel's
+/etc/hosts at it (see docs/WEATHER-PROXY-SETUP.md):
 
     <this-ip>  weather.tuxconnect.info
     <this-ip>  weather1.tuxconnect.info
     <this-ip>  weather2.tuxconnect.info
 
-The panel requests three feeds per ZIP code:
+Feeds (per country + ZIP):
 
     GET or POST  /<country>/cur/<zip>.xml   current conditions
     GET or POST  /<country>/for/<zip>.xml   5-day forecast
     GET or POST  /<country>/sun/<zip>.xml   sunrise / sunset
 
-This server geocodes the ZIP on first request (via Nominatim), caches the
-coordinates, then fetches live weather from Open-Meteo and returns XML in
-the format the panel's QXmlStreamReader parser expects.
+Data sources & attribution
+--------------------------
+* Weather:   Open-Meteo (https://open-meteo.com). The free API is for
+             NON-COMMERCIAL use (https://open-meteo.com/en/terms); the data is
+             licensed CC-BY 4.0 (https://open-meteo.com/en/license) and requires
+             attribution: "Weather data by Open-Meteo.com".
+* Geocoding: Nominatim / OpenStreetMap, only when a ZIP must be resolved
+             (https://operations.osmfoundation.org/policies/nominatim/). This
+             proxy honours the policy: at most ~1 request/second process-wide
+             (enforced below), results are cached, a descriptive User-Agent is
+             sent (override with --user-agent), and the endpoint is configurable
+             (--geocoder). Geocoding data (c) OpenStreetMap contributors, ODbL.
+             Pass --lat/--lon to skip geocoding entirely.
+
+Safe defaults: the server binds 127.0.0.1:10086. For a panel to reach it, bind
+the LAN address explicitly, e.g. --bind 192.0.2.10. --ports adds ports
+(e.g. --ports 10086,80).
 
 Usage:
-    python3 weather-proxy.py                      # port 80 (needs root/admin)
-    python3 weather-proxy.py --port 8080          # unprivileged port
-    python3 weather-proxy.py --lat 29.76 --lon -95.37   # skip geocoding
+    python3 weather-proxy.py --bind 192.0.2.10
+    python3 weather-proxy.py --lat 29.76 --lon -95.37 --bind 192.0.2.10
 """
 
 from __future__ import annotations
 
 import argparse
 import json
-import math
 import re
-import socket
-import socketserver
-import struct
 import sys
 import threading
 import time
 import xml.etree.ElementTree as ET
-from http.server import HTTPServer, BaseHTTPRequestHandler
-from urllib.request import urlopen, Request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import URLError
 from urllib.parse import quote
+from urllib.request import Request, urlopen
+
+# --- tunables ---------------------------------------------------------------
+DEFAULT_PORT = 10086        # the port the panel's weather worker connects to
+DEFAULT_BIND = "127.0.0.1"  # safe default; pass --bind <lan-ip> for the panel
+MAX_WORKERS = 8             # cap concurrent request threads
+SOCKET_TIMEOUT = 5          # per-connection idle timeout (seconds)
+MAX_BODY = 4096             # POST body cap (bytes)
+CACHE_TTL = 900             # weather cache lifetime (15 minutes)
+MAX_CACHE = 256             # bound each cache / lock map
+NOMINATIM_MIN_INTERVAL = 1.0  # min seconds between geocode calls (policy)
+
+# Overridable at runtime (see main()).
+USER_AGENT = "TuxedoWeatherProxy/1.0 (+https://github.com/heidrickla/tuxedo-touch-firmware)"
+GEOCODER_URL = "https://nominatim.openstreetmap.org/search"
+OPENMETEO_URL = "https://api.open-meteo.com/v1/forecast"
+
+ATTRIBUTION = ("Weather data by Open-Meteo.com (CC-BY 4.0); "
+               "geocoding (c) OpenStreetMap contributors (ODbL)")
+
 
 # ---------------------------------------------------------------------------
-# Geocoding cache:  zip -> (lat, lon, city, state)
+# Shared caches (thread-safe, bounded) + per-key coalescing locks
 # ---------------------------------------------------------------------------
 
-_geo_cache: dict[str, tuple[float, float, str, str]] = {}
+_cache_lock = threading.Lock()
+_geo_cache: dict[tuple[str, str], tuple[float, float, str, str]] = {}
+_weather_cache: dict[tuple[float, float], tuple[float, dict]] = {}
+_key_locks: dict[tuple, threading.Lock] = {}
 _fixed_coords: tuple[float, float] | None = None
 
+_nominatim_lock = threading.Lock()
+_nominatim_last = 0.0
+
+
+def _bound(d: dict) -> None:
+    """Evict oldest insertions so the map stays under MAX_CACHE."""
+    while len(d) > MAX_CACHE:
+        d.pop(next(iter(d)))
+
+
+def _key_lock(key: tuple) -> threading.Lock:
+    """One lock per cache key, so concurrent work for the same key coalesces."""
+    with _cache_lock:
+        lk = _key_locks.get(key)
+        if lk is None:
+            lk = threading.Lock()
+            _key_locks[key] = lk
+            _bound(_key_locks)
+        return lk
+
+
+# ---------------------------------------------------------------------------
+# Geocoding: (country, zip) -> (lat, lon, city, state)
+# ---------------------------------------------------------------------------
 
 def geocode_zip(zipcode: str, country: str = "us") -> tuple[float, float, str, str]:
-    if zipcode in _geo_cache:
-        return _geo_cache[zipcode]
+    cc = country.lower()
+    key = (cc, zipcode)
 
-    if _fixed_coords:
+    with _cache_lock:
+        hit = _geo_cache.get(key)
+        if hit is not None:
+            return hit
+
+    if _fixed_coords is not None:
         result = (_fixed_coords[0], _fixed_coords[1], "", "")
-        _geo_cache[zipcode] = result
+        with _cache_lock:
+            _geo_cache[key] = result
+            _bound(_geo_cache)
         return result
 
-    cc = {"us": "us", "ca": "ca"}.get(country.lower(), country.lower())
-    url = (
-        "https://nominatim.openstreetmap.org/search"
-        f"?postalcode={quote(zipcode)}&country={quote(cc)}"
-        "&format=json&limit=1&addressdetails=1"
-    )
-    req = Request(url, headers={"User-Agent": "TuxedoWeatherProxy/1.0"})
+    lk = _key_lock(("geo",) + key)
+    with lk:
+        with _cache_lock:                 # re-check after acquiring the key lock
+            hit = _geo_cache.get(key)
+            if hit is not None:
+                return hit
+        result = _nominatim_lookup(zipcode, cc)
+        with _cache_lock:
+            _geo_cache[key] = result
+            _bound(_geo_cache)
+        return result
+
+
+def _nominatim_lookup(zipcode: str, cc: str) -> tuple[float, float, str, str]:
+    # Honour Nominatim's >=1 request/second policy, process-wide.
+    global _nominatim_last
+    with _nominatim_lock:
+        wait = NOMINATIM_MIN_INTERVAL - (time.time() - _nominatim_last)
+        if wait > 0:
+            time.sleep(wait)
+        _nominatim_last = time.time()
+
+    url = (f"{GEOCODER_URL}?postalcode={quote(zipcode)}&country={quote(cc)}"
+           "&format=json&limit=1&addressdetails=1")
+    req = Request(url, headers={"User-Agent": USER_AGENT})
     try:
         with urlopen(req, timeout=10) as resp:
             data = json.loads(resp.read())
@@ -79,55 +159,55 @@ def geocode_zip(zipcode: str, country: str = "us") -> tuple[float, float, str, s
         raise ValueError(f"no results for ZIP {zipcode}")
 
     hit = data[0]
-    lat = float(hit["lat"])
-    lon = float(hit["lon"])
+    lat, lon = float(hit["lat"]), float(hit["lon"])
     addr = hit.get("address", {})
     city = addr.get("city") or addr.get("town") or addr.get("village") or ""
     state = addr.get("state", "")
-    result = (lat, lon, city, state)
-    _geo_cache[zipcode] = result
-    return result
+    return (lat, lon, city, state)
 
 
 # ---------------------------------------------------------------------------
-# Open-Meteo fetch
+# Open-Meteo fetch (cached, coalesced)
 # ---------------------------------------------------------------------------
-
-_weather_cache: dict[str, tuple[float, dict]] = {}
-CACHE_TTL = 900  # 15 minutes
-
 
 def fetch_openmeteo(lat: float, lon: float) -> dict:
-    key = f"{lat:.4f},{lon:.4f}"
-    now = time.time()
-    if key in _weather_cache:
-        ts, data = _weather_cache[key]
-        if now - ts < CACHE_TTL:
-            return data
+    key = (round(lat, 4), round(lon, 4))
 
+    with _cache_lock:
+        hit = _weather_cache.get(key)
+        if hit is not None and time.time() - hit[0] < CACHE_TTL:
+            return hit[1]
+
+    lk = _key_lock(("wx",) + key)
+    with lk:
+        with _cache_lock:                 # re-check; another thread may have filled it
+            hit = _weather_cache.get(key)
+            if hit is not None and time.time() - hit[0] < CACHE_TTL:
+                return hit[1]
+        data = _openmeteo_http(lat, lon)
+        with _cache_lock:
+            _weather_cache[key] = (time.time(), data)
+            _bound(_weather_cache)
+        return data
+
+
+def _openmeteo_http(lat: float, lon: float) -> dict:
     url = (
-        f"https://api.open-meteo.com/v1/forecast"
-        f"?latitude={lat}&longitude={lon}"
+        f"{OPENMETEO_URL}?latitude={lat}&longitude={lon}"
         "&current=temperature_2m,relative_humidity_2m,"
         "weather_code,wind_speed_10m,wind_direction_10m"
         "&daily=temperature_2m_max,temperature_2m_min,"
-        "weather_code,precipitation_probability_max,"
-        "sunrise,sunset"
-        "&temperature_unit=fahrenheit"
-        "&wind_speed_unit=mph"
-        "&timezone=auto"
-        "&forecast_days=6"
+        "weather_code,precipitation_probability_max,sunrise,sunset"
+        "&temperature_unit=fahrenheit&wind_speed_unit=mph"
+        "&timezone=auto&forecast_days=6"
     )
-    req = Request(url, headers={"User-Agent": "TuxedoWeatherProxy/1.0"})
+    req = Request(url, headers={"User-Agent": USER_AGENT})
     with urlopen(req, timeout=15) as resp:
-        data = json.loads(resp.read())
-
-    _weather_cache[key] = (now, data)
-    return data
+        return json.loads(resp.read())
 
 
 # ---------------------------------------------------------------------------
-# WMO weather code  ->  panel icon number + condition text
+# WMO weather code -> panel icon number + condition text
 # ---------------------------------------------------------------------------
 
 WMO_MAP: dict[int, tuple[int, str]] = {
@@ -162,60 +242,78 @@ WMO_MAP: dict[int, tuple[int, str]] = {
 }
 
 
-def wmo_to_icon(code: int) -> tuple[int, str]:
-    return WMO_MAP.get(code, (7, "Cloudy"))
+def wmo_to_icon(code) -> tuple[int, str]:
+    try:
+        return WMO_MAP.get(int(code), (7, "Cloudy"))
+    except (TypeError, ValueError):
+        return (7, "Cloudy")
 
 
-def degrees_to_compass(deg: float) -> str:
+def degrees_to_compass(deg) -> str:
+    try:
+        deg = float(deg)
+    except (TypeError, ValueError):
+        return ""
     dirs = ["N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
             "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW"]
-    idx = round(deg / 22.5) % 16
-    return dirs[idx]
+    return dirs[round(deg / 22.5) % 16]
+
+
+def _round(value, default=0) -> int:
+    try:
+        return round(float(value))
+    except (TypeError, ValueError):
+        return default
 
 
 # ---------------------------------------------------------------------------
 # XML builders
+#
+# A missing *required* field raises (the handler turns that into a controlled
+# 502 rather than leaving the panel waiting); optional fields degrade to a safe
+# default so a partial upstream payload still renders.
 # ---------------------------------------------------------------------------
 
 def build_current_xml(weather: dict, city: str, state: str) -> str:
-    cur = weather["current"]
-    icon_num, condition = wmo_to_icon(cur["weather_code"])
-    temp = round(cur["temperature_2m"])
-    rhumid = cur["relative_humidity_2m"]
-    wspeed = round(cur["wind_speed_10m"])
-    wdir = degrees_to_compass(cur["wind_direction_10m"])
+    cur = (weather or {}).get("current") or {}
+    if cur.get("temperature_2m") is None:
+        raise ValueError("current feed: missing temperature")
 
+    icon_num, _ = wmo_to_icon(cur.get("weather_code"))
     root = ET.Element("current")
-    ET.SubElement(root, "location").text = f"{city or 'Unknown City'}, {state}"
-    ET.SubElement(root, "temp").text = str(temp)
-    ET.SubElement(root, "rhumid").text = str(rhumid)
-    ET.SubElement(root, "wind_dir").text = wdir
-    ET.SubElement(root, "windspeed").text = str(wspeed)
+    ET.SubElement(root, "location").text = f"{city or 'Unknown City'}, {state}".rstrip(", ")
+    ET.SubElement(root, "temp").text = str(_round(cur.get("temperature_2m")))
+    ET.SubElement(root, "rhumid").text = str(_round(cur.get("relative_humidity_2m")))
+    ET.SubElement(root, "wind_dir").text = degrees_to_compass(cur.get("wind_direction_10m"))
+    ET.SubElement(root, "windspeed").text = str(_round(cur.get("wind_speed_10m")))
     ET.SubElement(root, "icon").text = str(icon_num)
-
     return _xml_to_string(root)
 
 
 def build_forecast_xml(weather: dict) -> str:
-    daily = weather["daily"]
-    root = ET.Element("forecast")
+    daily = (weather or {}).get("daily") or {}
+    times = daily.get("time") or []
+    if not times:
+        raise ValueError("forecast feed: no daily data")
 
-    for i in range(min(5, len(daily["time"]))):
+    highs = daily.get("temperature_2m_max") or []
+    lows = daily.get("temperature_2m_min") or []
+    codes = daily.get("weather_code") or []
+
+    root = ET.Element("forecast")
+    for i in range(min(5, len(times))):
         day_el = ET.SubElement(root, "day")
-        hi = round(daily["temperature_2m_max"][i])
-        lo = round(daily["temperature_2m_min"][i])
-        icon_num, condition = wmo_to_icon(daily["weather_code"][i])
+        icon_num, _ = wmo_to_icon(codes[i] if i < len(codes) else None)
 
         # The firmware's forecast parser (disassembled at 0x58ef8) reads a
         # <name> label per <day> and shows it under each tile; without it tiles
         # 1-3 were blank (tile 0 renders "Today"). It reads name/high/low/icon
         # in that order and ignores <pop>. Use the weekday abbreviation.
-        name = "Today" if i == 0 else _weekday_abbr(daily["time"][i])
+        name = "Today" if i == 0 else _weekday_abbr(times[i])
         ET.SubElement(day_el, "name").text = name
-        ET.SubElement(day_el, "high").text = str(hi)
-        ET.SubElement(day_el, "low").text = str(lo)
+        ET.SubElement(day_el, "high").text = str(_round(highs[i] if i < len(highs) else None))
+        ET.SubElement(day_el, "low").text = str(_round(lows[i] if i < len(lows) else None))
         ET.SubElement(day_el, "icon").text = str(icon_num)
-
     return _xml_to_string(root)
 
 
@@ -223,12 +321,12 @@ def _weekday_abbr(iso: str) -> str:
     """ISO date -> 3-letter weekday (e.g. 'Wed'); '' on bad input."""
     try:
         return time.strftime("%a", time.strptime(iso.split("T")[0], "%Y-%m-%d"))
-    except (ValueError, IndexError):
+    except (ValueError, IndexError, AttributeError):
         return ""
 
 
 def build_sun_xml(weather: dict) -> str:
-    daily = weather["daily"]
+    daily = (weather or {}).get("daily") or {}
 
     # The firmware's sun/astronomy parser (disassembled) routes the feed by the
     # substring "city", then walks a <day> element reading <date>, <sunrise> and
@@ -237,16 +335,16 @@ def build_sun_xml(weather: dict) -> str:
     # single digit (no leading zero); _iso_to_12h already yields e.g. "7:24 AM".
     # A plain <sun> root is never routed to a parser (hence sunrise/sunset stayed
     # blank and the panel sat on "Requesting weather data").
+    sunrise_list = daily.get("sunrise") or []
+    sunset_list = daily.get("sunset") or []
+    sunrise_iso = sunrise_list[0] if sunrise_list else ""
+    sunset_iso = sunset_list[0] if sunset_list else ""
+
     root = ET.Element("city")
     day_el = ET.SubElement(root, "day")
-
-    sunrise_iso = daily["sunrise"][0] if daily["sunrise"] else ""
-    sunset_iso = daily["sunset"][0] if daily["sunset"] else ""
-
     ET.SubElement(day_el, "date").text = sunrise_iso.split("T")[0] if sunrise_iso else ""
     ET.SubElement(day_el, "sunrise").text = _iso_to_12h(sunrise_iso)
     ET.SubElement(day_el, "sunset").text = _iso_to_12h(sunset_iso)
-
     return _xml_to_string(root)
 
 
@@ -258,9 +356,8 @@ def _iso_to_12h(iso: str) -> str:
         hm = parts[1] if len(parts) > 1 else parts[0]
         h, m = int(hm.split(":")[0]), int(hm.split(":")[1])
         ap = "AM" if h < 12 else "PM"
-        h12 = h % 12 or 12
-        return f"{h12}:{m:02d} {ap}"
-    except (ValueError, IndexError):
+        return f"{h % 12 or 12}:{m:02d} {ap}"
+    except (ValueError, IndexError, AttributeError):
         return "N/A"
 
 
@@ -269,66 +366,100 @@ def _xml_to_string(root: ET.Element) -> str:
 
 
 # ---------------------------------------------------------------------------
-# HTTP handler
+# HTTP server + handler
 # ---------------------------------------------------------------------------
 
-_PATH_RE = re.compile(
-    r"^/([a-z]{2})/(cur|for|sun)/(\d{4,10})\.xml$", re.IGNORECASE
-)
+_PATH_RE = re.compile(r"^/([a-z]{2})/(cur|for|sun)/(\d{4,10})\.xml$", re.IGNORECASE)
+
+
+class WeatherServer(ThreadingHTTPServer):
+    """Threaded server with a hard cap on concurrent request threads."""
+    daemon_threads = True
+    allow_reuse_address = True
+
+    def __init__(self, address, handler):
+        self._slots = threading.BoundedSemaphore(MAX_WORKERS)
+        super().__init__(address, handler)
+
+    def process_request(self, request, client_address):
+        if not self._slots.acquire(blocking=False):
+            # Too many concurrent clients: drop this one rather than queue it.
+            self.shutdown_request(request)
+            return
+        try:
+            super().process_request(request, client_address)
+        except BaseException:
+            self._slots.release()
+            raise
+
+    def process_request_thread(self, request, client_address):
+        try:
+            super().process_request_thread(request, client_address)
+        finally:
+            self._slots.release()
 
 
 class WeatherHandler(BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
-
-    def _log_raw(self, body=b""):
-        hdrs = "".join(f"\n    {k}: {v}" for k, v in self.headers.items())
-        extra = f"\n    [body {len(body)}B] {body!r}" if body else ""
-        print(f"[{self.log_date_time_string()}] {self.client_address[0]} "
-              f"RAW: {self.command} {self.path} {self.request_version}"
-              f"{hdrs}{extra}", file=sys.stderr, flush=True)
+    timeout = SOCKET_TIMEOUT          # StreamRequestHandler applies this per connection
 
     def do_GET(self):
-        self._log_raw()
+        self.close_connection = True
         self._handle()
 
     def do_POST(self):
-        length = int(self.headers.get("Content-Length", 0))
-        body = self.rfile.read(length) if length > 0 else b""
-        self._log_raw(body)
+        self.close_connection = True
+        # Strict request framing: no chunked bodies, exactly one numeric
+        # Content-Length, capped size, and a complete read.
+        if self.headers.get("Transfer-Encoding"):
+            self.send_error(400, "Invalid request framing")
+            return
+        lengths = self.headers.get_all("Content-Length", [])
+        if len(lengths) > 1:
+            self.send_error(400, "Invalid request framing")
+            return
+        value = lengths[0].strip() if lengths else "0"
+        if not re.fullmatch(r"\d{1,5}", value):
+            self.send_error(400, "Invalid Content-Length")
+            return
+        length = int(value)
+        if length > MAX_BODY:
+            self.send_error(413, "Request too large")
+            return
+        try:
+            body = self.rfile.read(length)
+        except OSError:
+            return
+        if len(body) != length:
+            self.send_error(400, "Incomplete request")
+            return
         self._handle()
 
     def _handle(self):
         m = _PATH_RE.match(self.path)
         if not m:
-            print(f"  -> 404 (no match for {self.path})", file=sys.stderr, flush=True)
             self.send_error(404, "Not Found")
             return
 
         country, feed, zipcode = m.group(1), m.group(2), m.group(3)
-
         try:
             lat, lon, city, state = geocode_zip(zipcode, country)
             weather = fetch_openmeteo(lat, lon)
+            if feed == "cur":
+                body = build_current_xml(weather, city, state)
+            elif feed == "for":
+                body = build_forecast_xml(weather)
+            else:  # "sun"
+                body = build_sun_xml(weather)
         except Exception as exc:
             print(f"error serving {self.path}: {exc}", file=sys.stderr)
             self.send_error(502, "Weather backend unavailable")
             return
 
-        if feed == "cur":
-            body = build_current_xml(weather, city, state)
-        elif feed == "for":
-            body = build_forecast_xml(weather)
-        elif feed == "sun":
-            body = build_sun_xml(weather)
-        else:
-            self.send_error(404, "Unknown feed")
-            return
-
         payload = body.encode("utf-8")
-        # Write a minimal raw HTTP response. The panel's /tuxedo weather worker
-        # reads into a small fixed buffer and does not parse Content-Length; it
-        # reads until the connection closes. So: keep headers tiny (no Server/
-        # Date) and close the connection after sending.
+        # Minimal raw response: the panel's weather worker reads into a small
+        # fixed buffer, does not parse Content-Length, and reads until close.
+        # Keep headers tiny (no Server/Date) and close after sending.
         head = (
             b"HTTP/1.1 200 OK\r\n"
             b"Content-Type: text/xml\r\n"
@@ -336,107 +467,16 @@ class WeatherHandler(BaseHTTPRequestHandler):
             b"Connection: close\r\n"
             b"\r\n"
         )
-        self.close_connection = True
-        self.wfile.write(head + payload)
-        print(f"  -> 200 {feed} ({len(head) + len(payload)}B total, "
-              f"{len(payload)}B body)", file=sys.stderr, flush=True)
+        try:
+            self.wfile.write(head + payload)
+        except OSError:
+            pass
 
     def log_message(self, fmt, *args):
-        msg = fmt % args
+        # Compact one-line access log; never dump headers or body (may be
+        # sensitive and is attacker-controlled).
         print(f"[{self.log_date_time_string()}] {self.client_address[0]} "
-              f"{self.requestline} -> {msg}", file=sys.stderr)
-
-
-# ---------------------------------------------------------------------------
-# DNS responder (optional)
-#
-# Weather delivery normally uses the panel's /etc/hosts, which maps the weather
-# hostnames to this proxy (NSS checks `files` before `dns`), so NO DNS server is
-# required -- this is the path the panels use.  This responder is an OPTIONAL
-# alternative for setups that cannot bake /etc/hosts: point the panel's DNS at
-# this host and it answers the weather hostnames with our own IP and forwards
-# everything else to the real upstream.
-# ---------------------------------------------------------------------------
-
-_DNS_HOSTS = {
-    "weather.tuxconnect.info",
-    "weather1.tuxconnect.info",
-    "weather2.tuxconnect.info",
-}
-_DNS_WEATHER_IP = ""   # set at runtime from --weather-ip
-_DNS_UPSTREAM = ""     # set at runtime from --upstream-dns
-
-
-def _dns_qname(data: bytes):
-    """Return (name, offset_after_qname). Offset is where QTYPE/QCLASS begin."""
-    i = 12
-    labels = []
-    while i < len(data):
-        n = data[i]
-        if n == 0:
-            i += 1
-            break
-        if n & 0xC0:          # compression pointer -- not expected in a query
-            return None, i
-        labels.append(data[i + 1:i + 1 + n].decode("latin1", "replace"))
-        i += 1 + n
-    return ".".join(labels), i
-
-
-def _dns_build_a(query: bytes, end_q: int, ip: str) -> bytes:
-    tid = query[:2]
-    flags = b"\x81\x80"                       # response, RD+RA, no error
-    counts = b"\x00\x01\x00\x01\x00\x00\x00\x00"   # QD=1 AN=1 NS=0 AR=0
-    question = query[12:end_q + 4]            # qname + qtype(2) + qclass(2)
-    answer = (b"\xc0\x0c"                     # pointer to the question name
-              b"\x00\x01\x00\x01"             # TYPE=A CLASS=IN
-              b"\x00\x00\x00\x3c"             # TTL=60
-              b"\x00\x04" + socket.inet_aton(ip))
-    return tid + flags + counts + question + answer
-
-
-class _DNSHandler(socketserver.BaseRequestHandler):
-    def handle(self):
-        data, sock = self.request
-        if len(data) < 12:
-            return
-        name, end = _dns_qname(data)
-        qtype = None
-        if name is not None and end + 4 <= len(data):
-            qtype, _qclass = struct.unpack_from(">HH", data, end)
-        if name and qtype == 1 and name.lower() in _DNS_HOSTS:
-            sock.sendto(_dns_build_a(data, end, _DNS_WEATHER_IP), self.client_address)
-            print(f"[dns] {self.client_address[0]} {name} A -> {_DNS_WEATHER_IP}",
-                  file=sys.stderr, flush=True)
-            return
-        # forward everything else to the real upstream, relay the reply
-        fwd = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            fwd.settimeout(3)
-            fwd.sendto(data, (_DNS_UPSTREAM, 53))
-            reply, _ = fwd.recvfrom(4096)
-            sock.sendto(reply, self.client_address)
-        except Exception as exc:
-            print(f"[dns] forward failed for {name!r}: {exc}", file=sys.stderr, flush=True)
-        finally:
-            fwd.close()
-
-
-class _ThreadingUDPServer(socketserver.ThreadingMixIn, socketserver.UDPServer):
-    daemon_threads = True
-    allow_reuse_address = True
-
-
-def start_dns(bind: str, port: int, weather_ip: str, upstream: str):
-    global _DNS_WEATHER_IP, _DNS_UPSTREAM
-    _DNS_WEATHER_IP = weather_ip
-    _DNS_UPSTREAM = upstream
-    srv = _ThreadingUDPServer((bind, port), _DNSHandler)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    print(f"DNS responder on {bind}:{port} "
-          f"(weather hosts -> {weather_ip}, forward -> {upstream})",
-          file=sys.stderr, flush=True)
-    return srv
+              f"{self.requestline}", file=sys.stderr)
 
 
 # ---------------------------------------------------------------------------
@@ -444,67 +484,52 @@ def start_dns(bind: str, port: int, weather_ip: str, upstream: str):
 # ---------------------------------------------------------------------------
 
 def main():
-    ap = argparse.ArgumentParser(description="Weather proxy for Tuxedo Touch")
-    ap.add_argument("--port", type=int, default=80,
-                    help="legacy single HTTP port (merged into --ports)")
+    global _fixed_coords, USER_AGENT, GEOCODER_URL
+
+    ap = argparse.ArgumentParser(description="Weather proxy for Tuxedo Touch panels")
+    ap.add_argument("--bind", default=DEFAULT_BIND,
+                    help=f"address to bind (default {DEFAULT_BIND}; set your LAN "
+                         "IP so the panel can reach it)")
+    ap.add_argument("--port", type=int, default=DEFAULT_PORT,
+                    help=f"HTTP port (default {DEFAULT_PORT}, the Tuxedo weather port)")
     ap.add_argument("--ports", default="",
-                    help="comma-separated HTTP ports to serve weather on; "
-                         "default includes 80 and 10086 (the Tuxedo weather port)")
-    ap.add_argument("--bind", default="0.0.0.0")
+                    help="comma-separated HTTP ports (overrides --port), e.g. 10086,80")
     ap.add_argument("--lat", type=float, help="fixed latitude (skip geocoding)")
     ap.add_argument("--lon", type=float, help="fixed longitude (skip geocoding)")
-    ap.add_argument("--dns", action="store_true",
-                    help="also run a DNS responder (weather hosts -> --weather-ip)")
-    ap.add_argument("--dns-port", type=int, default=53)
-    ap.add_argument("--dns-bind", default="",
-                    help="address the DNS responder binds (default: --weather-ip)")
-    ap.add_argument("--weather-ip", default="",
-                    help="with --dns: IP returned for the weather hostnames "
-                         "(this proxy's LAN IP). Required when --dns is set.")
-    ap.add_argument("--upstream-dns", default="",
-                    help="with --dns: forward non-weather DNS queries here "
-                         "(usually your router). Required when --dns is set.")
+    ap.add_argument("--user-agent", default=USER_AGENT,
+                    help="User-Agent sent to Nominatim / Open-Meteo")
+    ap.add_argument("--geocoder", default=GEOCODER_URL,
+                    help="Nominatim-compatible geocoder endpoint")
     args = ap.parse_args()
 
-    global _fixed_coords
+    USER_AGENT = args.user_agent
+    GEOCODER_URL = args.geocoder
+
     if args.lat is not None and args.lon is not None:
         _fixed_coords = (args.lat, args.lon)
         print(f"using fixed coordinates: {args.lat}, {args.lon}", file=sys.stderr)
+    elif (args.lat is None) != (args.lon is None):
+        ap.error("--lat and --lon must be given together")
 
-    if args.dns:
-        # The DNS responder is optional; the panels normally reach the proxy
-        # via /etc/hosts and need no DNS server. If you do enable it, both
-        # addresses must be supplied (nothing is baked in).
-        if not args.weather_ip or not args.upstream_dns:
-            ap.error("--dns requires --weather-ip (this proxy's LAN IP) "
-                     "and --upstream-dns (your router)")
-        # Bind DNS to the proxy's own LAN IP (not 0.0.0.0) to avoid clashing
-        # with a local stub resolver (systemd-resolved) on 127.0.0.x:53.
-        dns_bind = args.dns_bind or args.weather_ip
-        start_dns(dns_bind, args.dns_port, args.weather_ip, args.upstream_dns)
-
-    # The Tuxedo weather worker connects to the weather host on port 10086
-    # (confirmed by packet capture: the panel opens weather.tuxconnect.info:10086,
-    # not :80). Serve every port in --ports so both the panel (10086) and manual
-    # curl/health checks (80) are answered.
     if args.ports.strip():
-        tokens = args.ports.split(",")
+        ports = []
+        for tok in args.ports.split(","):
+            tok = tok.strip()
+            if tok and int(tok) not in ports:
+                ports.append(int(tok))
     else:
-        # Default: the legacy --port (80) plus 10086, the port the Tuxedo
-        # weather worker actually connects to.
-        tokens = [str(args.port), "10086"]
-    http_ports = []
-    for tok in tokens:
-        tok = tok.strip()
-        if tok and int(tok) not in http_ports:
-            http_ports.append(int(tok))
+        ports = [args.port]
 
+    print(ATTRIBUTION, file=sys.stderr)
     servers = []
-    for p in http_ports:
-        srv = HTTPServer((args.bind, p), WeatherHandler)
+    for p in ports:
+        srv = WeatherServer((args.bind, p), WeatherHandler)
         servers.append(srv)
         threading.Thread(target=srv.serve_forever, daemon=True).start()
         print(f"weather proxy listening on {args.bind}:{p}", file=sys.stderr)
+    if args.bind in ("127.0.0.1", "localhost", "::1"):
+        print("note: bound to localhost only; pass --bind <LAN-ip> so the "
+              "panel can reach it", file=sys.stderr)
 
     try:
         while True:
