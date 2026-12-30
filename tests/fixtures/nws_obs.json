@@ -1,0 +1,9 @@
+{
+  "properties": {
+    "textDescription": "Mostly Sunny",
+    "temperature": {"value": 17.2, "unitCode": "wmoUnit:degC"},
+    "relativeHumidity": {"value": 25.4},
+    "windDirection": {"value": 160},
+    "windSpeed": {"value": 20.9, "unitCode": "wmoUnit:km_h-1"}
+  }
+}
