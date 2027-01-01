@@ -82,29 +82,45 @@ def _sun_day(sunrise, sunset, date="2026-12-30"):
 
 class IconMapTests(unittest.TestCase):
     def test_wmo(self):
-        self.assertEqual(wp.wmo_to_icon(0), 1)
-        self.assertEqual(wp.wmo_to_icon(95), 9)
+        self.assertEqual(wp.wmo_to_icon(0), 1)       # clear -> sunny
+        self.assertEqual(wp.wmo_to_icon(95), 15)     # thunderstorm
+        self.assertEqual(wp.wmo_to_icon(3), 7)       # overcast -> cloudy
         self.assertEqual(wp.wmo_to_icon(None), 7)
         self.assertEqual(wp.wmo_to_icon("x"), 7)
 
     def test_twc(self):
-        self.assertEqual(wp.twc_to_icon(32), 1)
-        self.assertEqual(wp.twc_to_icon(4), 9)
-        self.assertEqual(wp.twc_to_icon(16), 12)
+        self.assertEqual(wp.twc_to_icon(32), 1)      # sunny
+        self.assertEqual(wp.twc_to_icon(4), 15)      # thunderstorms
+        self.assertEqual(wp.twc_to_icon(16), 22)     # snow
         self.assertEqual(wp.twc_to_icon(999), 7)
 
     def test_nws_keywords(self):
         self.assertEqual(wp.nws_to_icon("Sunny"), 1)
-        self.assertEqual(wp.nws_to_icon("Chance Rain Showers"), 5)
-        self.assertEqual(wp.nws_to_icon("Thunderstorm"), 9)
-        self.assertEqual(wp.nws_to_icon("Partly Sunny"), 4)
+        self.assertEqual(wp.nws_to_icon("Chance Rain Showers"), 18)
+        self.assertEqual(wp.nws_to_icon("Thunderstorm"), 15)
+        self.assertEqual(wp.nws_to_icon("Areas of Fog"), 11)
         self.assertEqual(wp.nws_to_icon(""), 7)
 
     def test_weatherapi(self):
         self.assertEqual(wp.weatherapi_to_icon(1000), 1)
-        self.assertEqual(wp.weatherapi_to_icon(1189), 5)
-        self.assertEqual(wp.weatherapi_to_icon(1066), 6)
+        self.assertEqual(wp.weatherapi_to_icon(1189), 18)   # rain
+        self.assertEqual(wp.weatherapi_to_icon(1066), 19)   # light snow
         self.assertEqual(wp.weatherapi_to_icon(0), 7)
+
+    def test_no_map_emits_a_blank_hole(self):
+        # The panel renders <icon> by indexing a firmware bitmap table; indices
+        # 0, 9, 10 (and >=27) are NULL holes that draw a BLANK tile. No provider
+        # map -- nor the builders' fallback -- may ever emit one.
+        emitted = set()
+        emitted.update(i for i, _ in wp.WMO_MAP.values())
+        emitted.update(wp.TWC_ICON_MAP.values())
+        emitted.update(i for _, i in wp._NWS_KEYWORDS)
+        emitted.update(wp.WEATHERAPI_ICON_MAP.values())
+        emitted.add(7)  # build_current_xml / build_forecast_xml default
+        self.assertTrue(emitted.isdisjoint(wp.PANEL_ICON_HOLES),
+                        f"hole codes emitted: {sorted(emitted & wp.PANEL_ICON_HOLES)}")
+        self.assertTrue(emitted <= wp.PANEL_ICON_VALID,
+                        f"out-of-range codes: {sorted(emitted - wp.PANEL_ICON_VALID)}")
 
 
 # ---------------------------------------------------------------------------
@@ -242,7 +258,9 @@ class WundergroundProviderTests(unittest.TestCase):
         self.assertEqual(len(n["daily"]), 6)
         self.assertEqual(n["daily"][0]["high"], 63)
         self.assertEqual(n["daily"][1]["name"], "Thu")
-        self.assertEqual([d["icon"] for d in n["daily"][:5]], [1, 2, 2, 7, 9])
+        # iconCode 38 (scattered t-storms) used to map to 9 -- a NULL hole that
+        # rendered a BLANK tile; it now maps to 15 (thunderstorm), a real glyph.
+        self.assertEqual([d["icon"] for d in n["daily"][:5]], [1, 2, 3, 7, 15])
         self.assertEqual(n["daily"][0]["sunrise"], "2026-12-30T07:31")   # local ISO
         # And it formats correctly through the shared builder.
         out = wp.build_sun_xml(n)
