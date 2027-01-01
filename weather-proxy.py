@@ -496,12 +496,14 @@ def twc_to_icon(code) -> int:
 _NWS_KEYWORDS: list[tuple[str, int]] = [
     ("tsra", 15), ("thunder", 15),
     ("fzra", 24), ("freezing", 24), ("sleet", 25), ("ice", 24),
-    ("snow", 22), ("blizzard", 22), ("flurr", 19),
+    ("blizzard", 22), ("flurr", 19), ("snow", 22),
     ("rain_showers", 18), ("showers", 18), ("rain", 18), ("drizzle", 18),
     ("fog", 11), ("haze", 11), ("smoke", 11), ("dust", 11),
-    ("ovc", 7), ("overcast", 7), ("cloudy", 7),
-    ("bkn", 6), ("sct", 6), ("mostly cloudy", 6), ("partly sunny", 6),
-    ("few", 2), ("partly cloudy", 3), ("mostly sunny", 2), ("mostly clear", 2),
+    ("ovc", 7), ("overcast", 7),
+    # Match the specific sky-cover descriptions before generic "cloudy".
+    ("bkn", 6), ("mostly cloudy", 6),
+    ("sct", 3), ("partly cloudy", 3), ("partly sunny", 3),
+    ("few", 2), ("mostly sunny", 2), ("mostly clear", 2), ("cloudy", 7),
     ("skc", 1), ("clear", 1), ("sunny", 1), ("fair", 1), ("hot", 1),
     ("wind", 7),
 ]
