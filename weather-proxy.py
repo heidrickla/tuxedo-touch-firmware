@@ -425,20 +425,37 @@ def _xml_to_string(root: ET.Element) -> str:
 
 # ---------------------------------------------------------------------------
 # Icon maps
+#
+# The panel's <icon> integer is an INDEX into a bitmap pointer table in the
+# firmware (base 0xd089a8 in TUXW_V5.3.21.0; renderer does bitmap=base[icon]).
+# It is NOT the number in the bitmap's filename -- e.g. "9_storm.png" is reached
+# by codes 12-14, while code 9 is a NULL hole that renders a BLANK tile. Indices
+# 0, 9 and 10 (and >=27) are holes; never emit them. Both the current and
+# forecast feeds resolve through this same table. Valid code -> glyph:
+#   1 sunny | 2,3 mostly sunny | 4 cloudy | 5 sunny | 6 mostly cloudy | 7,8 cloudy
+#   11 fog  | 12-14 storm | 15-17 thunderstorm | 18 rain
+#   19,20,21,23 chance of snow | 22,26 snow | 24 icy | 25 sleet
+# Canonical codes emitted below: sunny 1, mostly-sunny 2, partly-cloudy 3,
+# mostly-cloudy 6, cloudy 7, fog/haze 11, rain 18, storm 12, thunderstorm 15,
+# snow 22, flurries 19, sleet 25, freezing/ice 24; unknown -> 7.
 # ---------------------------------------------------------------------------
+
+# Valid (non-hole) panel icon indices -- emitting anything else blanks the tile.
+PANEL_ICON_HOLES = frozenset({0, 9, 10})
+PANEL_ICON_VALID = frozenset(c for c in range(1, 27) if c not in PANEL_ICON_HOLES)
 
 # WMO weather code -> (panel icon number, text). Used by Open-Meteo.
 WMO_MAP: dict[int, tuple[int, str]] = {
-    0: (1, "Sunny"), 1: (2, "Mostly Sunny"), 2: (4, "Mostly Cloudy"),
-    3: (7, "Cloudy"), 45: (14, "Fog"), 48: (14, "Fog"),
-    51: (5, "Light Rain"), 53: (5, "Rain"), 55: (5, "Heavy Rain"),
-    56: (13, "Freezing Drizzle"), 57: (13, "Freezing Rain"),
-    61: (5, "Light Rain"), 63: (5, "Rain"), 65: (5, "Heavy Rain"),
-    66: (13, "Freezing Rain"), 67: (13, "Freezing Rain"),
-    71: (6, "Light Snow"), 73: (12, "Snow"), 75: (12, "Heavy Snow"),
-    77: (12, "Snow"), 80: (5, "Rain Showers"), 81: (5, "Rain Showers"),
-    82: (5, "Heavy Showers"), 85: (6, "Snow Showers"), 86: (12, "Heavy Snow"),
-    95: (9, "Thunderstorms"), 96: (9, "Thunderstorms"), 99: (9, "Thunderstorms"),
+    0: (1, "Sunny"), 1: (2, "Mostly Sunny"), 2: (3, "Partly Cloudy"),
+    3: (7, "Cloudy"), 45: (11, "Fog"), 48: (11, "Fog"),
+    51: (18, "Light Drizzle"), 53: (18, "Drizzle"), 55: (18, "Heavy Drizzle"),
+    56: (24, "Freezing Drizzle"), 57: (24, "Freezing Rain"),
+    61: (18, "Light Rain"), 63: (18, "Rain"), 65: (18, "Heavy Rain"),
+    66: (24, "Freezing Rain"), 67: (24, "Freezing Rain"),
+    71: (19, "Light Snow"), 73: (22, "Snow"), 75: (22, "Heavy Snow"),
+    77: (19, "Snow Grains"), 80: (18, "Rain Showers"), 81: (18, "Rain Showers"),
+    82: (12, "Heavy Showers"), 85: (19, "Snow Showers"), 86: (22, "Heavy Snow"),
+    95: (15, "Thunderstorms"), 96: (15, "Thunderstorms"), 99: (15, "Thunderstorms"),
 }
 
 
@@ -451,20 +468,20 @@ def wmo_to_icon(code) -> int:
 
 # The Weather Company / Weather Underground iconCode (0-47) -> panel icon.
 TWC_ICON_MAP: dict[int, int] = {
-    0: 9, 1: 9, 2: 9, 3: 9, 4: 9,            # severe / thunderstorms
-    5: 13, 6: 13, 7: 13, 8: 13,              # wintry mix / freezing
-    9: 5, 10: 13, 11: 5, 12: 5,              # drizzle / rain
-    13: 6, 14: 6, 15: 12, 16: 12,            # flurries / snow
-    17: 13, 18: 13,                          # hail / sleet
-    19: 14, 20: 14, 21: 14, 22: 14,          # dust / fog / haze / smoke
-    23: 7, 24: 7, 25: 7, 26: 7,              # windy / frigid / cloudy
-    27: 4, 28: 4, 29: 2, 30: 2,              # mostly / partly cloudy
-    31: 1, 32: 1, 33: 2, 34: 2,              # clear / fair
-    35: 13, 36: 1,                           # mixed hail / hot
-    37: 9, 38: 9, 39: 5, 40: 5,              # isolated t-storms / showers
-    41: 6, 42: 12, 43: 12,                   # snow
+    0: 15, 1: 15, 2: 15, 3: 15, 4: 15,       # tornado / tropical / hurricane / storms
+    5: 25, 6: 25, 7: 25,                     # rain+snow / rain+sleet / wintry mix
+    8: 24, 9: 18, 10: 24, 11: 18, 12: 18,    # freezing drizzle / drizzle / freezing rain / rain
+    13: 19, 14: 19, 15: 22, 16: 22,          # flurries / snow showers / blowing snow / snow
+    17: 25, 18: 25,                          # hail / sleet
+    19: 11, 20: 11, 21: 11, 22: 11,          # dust / fog / haze / smoke
+    23: 7, 24: 7, 25: 24, 26: 7,             # breezy / windy / frigid-ice / cloudy
+    27: 6, 28: 6, 29: 3, 30: 3,              # mostly cloudy / partly cloudy
+    31: 1, 32: 1, 33: 2, 34: 2,              # clear / sunny / fair
+    35: 25, 36: 1,                           # mixed rain+hail / hot
+    37: 15, 38: 15, 39: 18, 40: 12,          # isolated/scattered t-storms / showers / heavy rain
+    41: 19, 42: 22, 43: 22,                  # scattered snow showers / heavy snow / blowing snow
     44: 7,                                   # N/A
-    45: 5, 46: 6, 47: 9,                     # night showers / snow / t-storms
+    45: 18, 46: 19, 47: 15,                  # night showers / snow showers / t-storms
 }
 
 
@@ -477,14 +494,14 @@ def twc_to_icon(code) -> int:
 
 # NWS icon-URL / shortForecast keyword -> panel icon. Checked in order.
 _NWS_KEYWORDS: list[tuple[str, int]] = [
-    ("tsra", 9), ("thunder", 9),
-    ("fzra", 13), ("freezing", 13), ("sleet", 13), ("ice", 13),
-    ("snow", 12), ("blizzard", 12), ("flurr", 6),
-    ("rain_showers", 5), ("showers", 5), ("rain", 5), ("drizzle", 5),
-    ("fog", 14), ("haze", 14), ("smoke", 14), ("dust", 14),
+    ("tsra", 15), ("thunder", 15),
+    ("fzra", 24), ("freezing", 24), ("sleet", 25), ("ice", 24),
+    ("snow", 22), ("blizzard", 22), ("flurr", 19),
+    ("rain_showers", 18), ("showers", 18), ("rain", 18), ("drizzle", 18),
+    ("fog", 11), ("haze", 11), ("smoke", 11), ("dust", 11),
     ("ovc", 7), ("overcast", 7), ("cloudy", 7),
-    ("bkn", 4), ("sct", 4), ("mostly cloudy", 4), ("partly sunny", 4),
-    ("few", 2), ("partly cloudy", 2), ("mostly sunny", 2), ("mostly clear", 2),
+    ("bkn", 6), ("sct", 6), ("mostly cloudy", 6), ("partly sunny", 6),
+    ("few", 2), ("partly cloudy", 3), ("mostly sunny", 2), ("mostly clear", 2),
     ("skc", 1), ("clear", 1), ("sunny", 1), ("fair", 1), ("hot", 1),
     ("wind", 7),
 ]
@@ -500,17 +517,17 @@ def nws_to_icon(text) -> int:
 
 # weatherapi.com condition code -> panel icon.
 WEATHERAPI_ICON_MAP: dict[int, int] = {
-    1000: 1,                                  # Sunny / Clear
-    1003: 2,                                   # Partly cloudy
-    1006: 4, 1009: 7,                          # Cloudy / Overcast
-    1030: 14, 1135: 14, 1147: 14,              # Mist / Fog
-    1063: 5, 1150: 5, 1153: 5, 1180: 5, 1183: 5, 1186: 5, 1189: 5,
-    1192: 5, 1195: 5, 1240: 5, 1243: 5, 1246: 5,  # rain
-    1066: 6, 1210: 6, 1213: 6, 1255: 6,        # light snow
-    1114: 12, 1117: 12, 1216: 12, 1219: 12, 1222: 12, 1225: 12, 1258: 12,  # snow
-    1069: 13, 1072: 13, 1168: 13, 1171: 13, 1198: 13, 1201: 13,
-    1204: 13, 1207: 13, 1237: 13, 1249: 13, 1252: 13, 1261: 13, 1264: 13,  # sleet / ice
-    1087: 9, 1273: 9, 1276: 9, 1279: 9, 1282: 9,  # thunder
+    1000: 1,                                   # Sunny / Clear
+    1003: 3,                                   # Partly cloudy
+    1006: 6, 1009: 7,                          # Cloudy / Overcast
+    1030: 11, 1135: 11, 1147: 11,              # Mist / Fog / Freezing fog
+    1063: 18, 1150: 18, 1153: 18, 1180: 18, 1183: 18, 1186: 18, 1189: 18,
+    1192: 18, 1195: 18, 1240: 18, 1243: 18, 1246: 18,  # rain
+    1066: 19, 1210: 19, 1213: 19, 1255: 19,    # light snow / flurries
+    1114: 22, 1117: 22, 1216: 22, 1219: 22, 1222: 22, 1225: 22, 1258: 22,  # snow
+    1072: 24, 1168: 24, 1171: 24, 1198: 24, 1201: 24,  # freezing drizzle / rain
+    1069: 25, 1204: 25, 1207: 25, 1237: 25, 1249: 25, 1252: 25, 1261: 25, 1264: 25,  # sleet / ice pellets
+    1087: 15, 1273: 15, 1276: 15, 1279: 15, 1282: 15,  # thunder
 }
 
 
