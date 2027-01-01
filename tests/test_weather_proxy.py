@@ -101,6 +101,27 @@ class IconMapTests(unittest.TestCase):
         self.assertEqual(wp.nws_to_icon("Areas of Fog"), 11)
         self.assertEqual(wp.nws_to_icon(""), 7)
 
+    def test_nws_specific_conditions_precede_generic_keywords(self):
+        # NWS scattered/partly sunny uses the partly-cloudy glyph; broken
+        # clouds use mostly cloudy. Precipitation still outranks cloud cover.
+        cases = {
+            "Partly Cloudy": 3,
+            "Partly Sunny": 3,
+            "Mostly Cloudy": 6,
+            "Cloudy": 7,
+            "Overcast": 7,
+            "Mostly Sunny": 2,
+            "Snow Flurries": 19,
+            "Blizzard": 22,
+            "Mostly Cloudy then Rain": 18,
+            "Partly Cloudy then Thunderstorms": 15,
+            "https://api.weather.gov/icons/land/day/sct": 3,
+            "https://api.weather.gov/icons/land/night/bkn": 6,
+        }
+        for text, icon in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(wp.nws_to_icon(text), icon)
+
     def test_weatherapi(self):
         self.assertEqual(wp.weatherapi_to_icon(1000), 1)
         self.assertEqual(wp.weatherapi_to_icon(1189), 18)   # rain
